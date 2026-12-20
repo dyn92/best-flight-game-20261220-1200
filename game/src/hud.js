@@ -984,10 +984,14 @@ export function drawDebrief(ctx, state, w, h) {
     ['Time aloft', formatTime(state.time)],
     ['Fuel remaining', `${Math.round(state.plane.fuel)}%`],
     ['Hull remaining', `${Math.round(state.plane.hull)}%`],
+    ['Weather flown', state.weatherNote || 'calm dawn'],
+    ['Season logbook', state.logbookLine
+      ? state.logbookLine.replace('LOGBOOK: ', '')
+      : 'first season'],
   ];
   ctx.font = '19px system-ui, sans-serif';
   rows.forEach(([label, value], i) => {
-    const ry = y + 198 + i * 32;
+    const ry = y + 192 + i * 29;
     ctx.textAlign = 'left';
     ctx.fillStyle = '#b9cdd4';
     ctx.fillText(label, x + 70, ry);
@@ -1006,7 +1010,7 @@ export function drawDebrief(ctx, state, w, h) {
     const names = state.sortieFeats
       .map((id) => FEATS.find((f) => f.id === id)?.name || id)
       .join(' · ');
-    ctx.fillText(`FEATS: ${names}  (${state.feats.length}/${FEATS.length} in the log)`, w / 2, y + 392);
+    ctx.fillText(`FEATS: ${names}  (${state.feats.length}/${FEATS.length} in the log)`, w / 2, y + 448);
   }
 
   ctx.textAlign = 'center';

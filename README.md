@@ -8,6 +8,8 @@
 
 Living weather rolls in from sortie 4: drifting storm cells slant the rain across the glass, turbulence shakes the wing, and lightning splits the dawn with thunder a beat behind it. The HUD reads it all back — a wind compass in aircraft-relative space, a vertical-speed tape for the flare, a weather report and fuel endurance — while the home strip answers with chasing edge lights, a green threshold bar and a windsock streaming beside the touchdown zone. The debrief judges your landing in plain words: kissed the strip, in a hard crosswind, helped by a headwind.
 
+The archipelago is awake around you: gull flocks wheel over the lagoon and scatter past the wingtip, fishing boats work slow legs under cream sails, and the home harbour pier burns its lamps beside the touchdown zone. An archipelago minimap tracks islands, storm cells, the ring course and the courier herself; an objective chip counts down the metres and seconds to the current job; feat toasts slide in from the corner without hiding a warning. Every sortie opens with the dispatcher's briefing line, and the courier's logbook remembers the season — sorties home, stars, flights — across visits. Press H any time for the controls card.
+
 ## Play it
 
 ```sh
