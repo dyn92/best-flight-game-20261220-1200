@@ -63,6 +63,47 @@ function saveBest(value) {
   }
 }
 
+// The courier's logbook: one line per finished sortie, kept across
+// visits. It is the campaign's memory — which sorties were flown, how
+// they ended, and the best score each one earned — shown on the title
+// screen so a returning pilot sees the season so far.
+const LOGBOOK_KEY = 'dawn-courier-logbook';
+function loadLogbook() {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(LOGBOOK_KEY) || '[]');
+    return Array.isArray(parsed) ? parsed.slice(-18) : [];
+  } catch {
+    return [];
+  }
+}
+function recordLogbook(entry) {
+  const book = loadLogbook();
+  const existing = book.findIndex((row) => row.level === entry.level);
+  if (existing >= 0) {
+    const row = book[existing];
+    row.flights += 1;
+    row.best = Math.max(row.best, entry.score);
+    row.won = row.won || entry.won;
+    row.stars = Math.max(row.stars, entry.stars);
+    row.lastNote = entry.note;
+  } else {
+    book.push({ ...entry, flights: 1, best: entry.score });
+  }
+  try {
+    localStorage.setItem(LOGBOOK_KEY, JSON.stringify(book.slice(-18)));
+  } catch {
+    // Private mode: the logbook lives for this visit only.
+  }
+  return book;
+}
+function logbookSummary(book) {
+  if (!book.length) return 'LOGBOOK EMPTY — FIRST SEASON';
+  const won = book.filter((row) => row.won).length;
+  const stars = book.reduce((sum, row) => sum + (row.stars || 0), 0);
+  const flights = book.reduce((sum, row) => sum + (row.flights || 1), 0);
+  return `LOGBOOK: ${won}/${book.length} SORTIES HOME · ${stars} STARS · ${flights} FLIGHTS`;
+}
+
 /**
  * Fresh game state for one sortie. Refits raise the fuel / hull caps;
  * feats and score carry across the campaign.
@@ -76,6 +117,8 @@ function newState(level, score, refits = {}, feats = []) {
     level,
     score,
     best: loadBest(),
+    logbook: loadLogbook(),
+    logbookLine: logbookSummary(loadLogbook()),
     time: 0,
     plane,
     refits,
@@ -180,6 +223,14 @@ function finishSortie(won, reason) {
     state.best = state.score;
     saveBest(state.best);
   }
+  state.logbook = recordLogbook({
+    level: state.level,
+    won,
+    stars: state.stars || 0,
+    score: state.score,
+    note: state.landingNote || state.weatherNote || '',
+  });
+  state.logbookLine = logbookSummary(state.logbook);
   statusLine.textContent = reason;
 }
 

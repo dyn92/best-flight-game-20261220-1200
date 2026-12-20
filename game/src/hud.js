@@ -886,6 +886,11 @@ export function drawTitle(ctx, state, w, h) {
     ctx.font = 'bold 16px system-ui, sans-serif';
     ctx.fillText(`Best score so far: ${state.best.toLocaleString('en-US')} pts`, 54, h - 122);
   }
+  if (state.logbookLine) {
+    ctx.fillStyle = 'rgba(255,247,221,0.85)';
+    ctx.font = 'bold 13px system-ui, sans-serif';
+    ctx.fillText(state.logbookLine, 54, h - 142);
+  }
 }
 
 /**
