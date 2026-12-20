@@ -421,10 +421,156 @@ function drawWarnings(ctx, state, w, h) {
   }
 }
 
+/**
+ * Wind compass, top-left under the score: a small rose showing where the
+ * wind blows toward relative to the nose, with its speed in knots. The
+ * arrow is drawn in aircraft-relative space, so a headwind points down
+ * the rose at the pilot and a tailwind pushes her up it — the two cases
+ * that matter on final approach read at a glance.
+ */
+function drawWindCompass(ctx, state, w, h) {
+  const wind = state.sortie.wind;
+  const speed = Math.hypot(wind.x, wind.z);
+  const cx = 74;
+  const cy = 128;
+  const r = 34;
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(cx, cy, r, 0, Math.PI * 2);
+  ctx.fillStyle = 'rgba(18,28,36,0.66)';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(255,209,102,0.55)';
+  ctx.lineWidth = 1.4;
+  ctx.stroke();
+  // Cardinal ticks, rotated so the top of the rose is always the nose.
+  ctx.fillStyle = 'rgba(255,247,221,0.85)';
+  ctx.font = 'bold 10px system-ui, sans-serif';
+  ctx.textAlign = 'center';
+  const labels = ['N', 'E', 'S', 'W'];
+  for (let i = 0; i < 4; i++) {
+    const worldAngle = (i * Math.PI) / 2;
+    const rel = worldAngle - state.plane.heading;
+    const lx = cx + Math.sin(rel) * (r - 9);
+    const ly = cy - Math.cos(rel) * (r - 9) + 3;
+    ctx.fillText(labels[i], lx, ly);
+  }
+  if (speed > 0.4) {
+    // Wind vector in aircraft-relative space: rotate the world vector by
+    // minus heading, then draw from the centre toward where it blows.
+    const relAngle = Math.atan2(wind.x, wind.z) - state.plane.heading;
+    const len = Math.min(r - 14, 8 + speed * 1.5);
+    const tipX = cx + Math.sin(relAngle) * len;
+    const tipY = cy - Math.cos(relAngle) * len;
+    ctx.strokeStyle = '#7fd4ff';
+    ctx.fillStyle = '#7fd4ff';
+    ctx.lineWidth = 2.6;
+    ctx.beginPath();
+    ctx.moveTo(cx - Math.sin(relAngle) * len * 0.45, cy + Math.cos(relAngle) * len * 0.45);
+    ctx.lineTo(tipX, tipY);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(tipX, tipY);
+    ctx.lineTo(tipX - Math.sin(relAngle - 0.42) * 9, tipY + Math.cos(relAngle - 0.42) * 9);
+    ctx.lineTo(tipX - Math.sin(relAngle + 0.42) * 9, tipY + Math.cos(relAngle + 0.42) * 9);
+    ctx.closePath();
+    ctx.fill();
+  }
+  ctx.fillStyle = '#fff7dd';
+  ctx.font = 'bold 12px system-ui, sans-serif';
+  ctx.fillText(`WIND ${Math.round(speed * 1.944)} KT`, cx, cy + r + 16);
+  ctx.restore();
+}
+
+/**
+ * Vertical-speed tape on the right edge: climb above the centre mark,
+ * sink below it, scaled to ±12 m/s with the needle easing through the
+ * numbers. On final approach this is the gauge that keeps the flare
+ * honest; in a storm it dances, which is its own warning.
+ */
+function drawVerticalSpeed(ctx, state, w, h) {
+  const plane = state.plane;
+  const x = w - 46;
+  const cy = h * 0.46;
+  const half = 92;
+  const clamped = Math.max(-12, Math.min(12, plane.vy));
+  ctx.save();
+  rounded(ctx, x - 17, cy - half - 14, 34, half * 2 + 28, 9);
+  ctx.fillStyle = 'rgba(18,28,36,0.62)';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(255,209,102,0.4)';
+  ctx.lineWidth = 1.2;
+  ctx.stroke();
+  // Tick marks every 4 m/s, longer at the extremes.
+  ctx.strokeStyle = 'rgba(255,247,221,0.6)';
+  for (let v = -12; v <= 12; v += 4) {
+    const ty = cy - (v / 12) * half;
+    const tick = v === 0 ? 11 : 7;
+    ctx.beginPath();
+    ctx.moveTo(x - tick, ty);
+    ctx.lineTo(x + tick, ty);
+    ctx.stroke();
+  }
+  // The needle: a filled arrowhead riding the tape, green climbing,
+  // amber sinking gently, red sinking like a stone.
+  const ny = cy - (clamped / 12) * half;
+  const colour = plane.vy >= 0 ? '#37e08b' : plane.vy >= -5 ? '#ffd166' : '#ff8a70';
+  ctx.fillStyle = colour;
+  ctx.beginPath();
+  ctx.moveTo(x - 13, ny);
+  ctx.lineTo(x + 3, ny - 7);
+  ctx.lineTo(x + 3, ny + 7);
+  ctx.closePath();
+  ctx.fill();
+  ctx.font = 'bold 11px system-ui, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText('VSI', x, cy - half - 22);
+  ctx.fillStyle = '#fff7dd';
+  ctx.fillText(`${plane.vy >= 0 ? '+' : ''}${plane.vy.toFixed(1)}`, x, cy + half + 26);
+  ctx.restore();
+}
+
+/**
+ * Weather note and fuel endurance, bottom-left above the panel: what the
+ * sky is doing right now, and how many minutes the tank buys at the
+ * current burn. Both are planning numbers, so they sit quiet and small
+ * until they turn amber.
+ */
+function drawWeatherAndEndurance(ctx, state, w, h) {
+  const plane = state.plane;
+  ctx.save();
+  ctx.textAlign = 'left';
+  const note = state.weatherNote || '';
+  if (note) {
+    ctx.font = 'bold 13px system-ui, sans-serif';
+    const tw = ctx.measureText(note).width;
+    rounded(ctx, 14, h - 196, tw + 22, 26, 8);
+    ctx.fillStyle = 'rgba(18,28,36,0.62)';
+    ctx.fill();
+    ctx.fillStyle = state.weather && state.weather.rain > 0.38 ? '#7fd4ff' : '#fff7dd';
+    ctx.fillText(note, 25, h - 178);
+  }
+  const burnPerMinute = (0.16 + plane.throttle * 0.5) * 60;
+  const minutes = burnPerMinute > 0 ? plane.fuel / burnPerMinute : 99;
+  const label = plane.fuel <= 0
+    ? 'TANK DRY — GLIDE HOME'
+    : `ENDURANCE ${minutes.toFixed(1)} MIN AT THIS THROTTLE`;
+  ctx.font = 'bold 12px system-ui, sans-serif';
+  const tw = ctx.measureText(label).width;
+  rounded(ctx, 14, h - 164, tw + 22, 24, 8);
+  ctx.fillStyle = 'rgba(18,28,36,0.55)';
+  ctx.fill();
+  ctx.fillStyle = minutes < 1.2 ? '#ff8a70' : minutes < 2.5 ? '#ffd166' : 'rgba(255,247,221,0.9)';
+  ctx.fillText(label, 25, h - 148);
+  ctx.restore();
+}
+
 /** Full in-flight HUD: top layer, instrument panel, then warnings. */
 export function drawHud(ctx, state, w, h) {
   drawTopHud(ctx, state, w, h);
   drawPanel(ctx, state, w, h);
+  drawWindCompass(ctx, state, w, h);
+  drawVerticalSpeed(ctx, state, w, h);
+  drawWeatherAndEndurance(ctx, state, w, h);
   drawWarnings(ctx, state, w, h);
 }
 

@@ -339,3 +339,133 @@ export function drawClouds(ctx, cam, clouds, time, plane) {
   void time;
   void plane;
 }
+
+// The windsock beside the home strip: an orange cone on a pole that
+// streams downwind and droops when the air is calm. It is the oldest
+// instrument on any airfield, and on a gusty final it tells the truth
+// faster than any gauge — the sock's lift reads wind strength, its
+// swing reads direction, its flutter reads the gusts.
+export function drawWindsock(ctx, cam, sock, wind, time) {
+  const base = billboard(ctx, cam, sock.x, sock.h, sock.z);
+  if (!base) return;
+  const poleH = Math.min(15 * base.s, 120);
+  if (poleH < 4) return;
+  const topX = base.x;
+  const topY = base.y - poleH;
+  // Pole with a little cross-brace shadow at its foot.
+  ctx.strokeStyle = '#e8e2d4';
+  ctx.lineWidth = Math.max(1.4, poleH * 0.035);
+  ctx.beginPath();
+  ctx.moveTo(base.x, base.y);
+  ctx.lineTo(topX, topY);
+  ctx.stroke();
+  ctx.fillStyle = 'rgba(20,40,30,0.3)';
+  ctx.beginPath();
+  ctx.ellipse(base.x + poleH * 0.1, base.y, poleH * 0.16, poleH * 0.035, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  const windSpeed = Math.hypot(wind.x, wind.z);
+  // Screen-space stream direction: project a point downwind of the pole
+  // top and take the direction from the top to that point, so the sock
+  // points the way the air actually moves across the pilot's view.
+  const ahead = billboard(ctx, cam, sock.x + wind.x * 6, sock.h + 15, sock.z + wind.z * 6);
+  let dirX = 1;
+  let dirY = 0.25;
+  if (ahead && windSpeed > 0.3) {
+    const dx = ahead.x - topX;
+    const dy = ahead.y - topY;
+    const len = Math.hypot(dx, dy) || 1;
+    dirX = dx / len;
+    dirY = dy / len;
+  }
+  // Droop: calm air lets the cone hang; a fresh breeze holds it level.
+  const lift = clamp(windSpeed / 14, 0, 1);
+  dirY = dirY * lift + (1 - lift) * 0.85;
+  const norm = Math.hypot(dirX, dirY) || 1;
+  dirX /= norm;
+  dirY /= norm;
+  const sockLen = poleH * (0.55 + lift * 0.5);
+  const flutter = Math.sin(time * (4 + windSpeed * 0.7)) * poleH * 0.03 * (0.4 + lift);
+  const perpX = -dirY;
+  const perpY = dirX;
+  const mouthHalf = poleH * 0.085;
+  const tailHalf = poleH * 0.028;
+  const tailX = topX + dirX * sockLen + perpX * flutter;
+  const tailY = topY + dirY * sockLen + perpY * flutter;
+  // Three orange/white bands along the cone, widest at the mouth.
+  const bands = ['#e8572e', '#fff7dd', '#e8572e'];
+  for (let i = 0; i < 3; i++) {
+    const t0 = i / 3;
+    const t1 = (i + 1) / 3;
+    const x0 = topX + (tailX - topX) * t0;
+    const y0 = topY + (tailY - topY) * t0;
+    const x1 = topX + (tailX - topX) * t1;
+    const y1 = topY + (tailY - topY) * t1;
+    const h0 = mouthHalf + (tailHalf - mouthHalf) * t0;
+    const h1 = mouthHalf + (tailHalf - mouthHalf) * t1;
+    ctx.fillStyle = bands[i];
+    ctx.beginPath();
+    ctx.moveTo(x0 + perpX * h0, y0 + perpY * h0);
+    ctx.lineTo(x1 + perpX * h1, y1 + perpY * h1);
+    ctx.lineTo(x1 - perpX * h1, y1 - perpY * h1);
+    ctx.lineTo(x0 - perpX * h0, y0 - perpY * h0);
+    ctx.closePath();
+    ctx.fill();
+  }
+  // Mouth ring.
+  ctx.strokeStyle = '#8a4a2b';
+  ctx.lineWidth = Math.max(1, poleH * 0.02);
+  ctx.beginPath();
+  ctx.moveTo(topX + perpX * mouthHalf, topY + perpY * mouthHalf);
+  ctx.lineTo(topX - perpX * mouthHalf, topY - perpY * mouthHalf);
+  ctx.stroke();
+}
+
+// Runway edge lights: two rows of warm lamps down the strip that chase
+// toward the threshold in sequence, so the strip reads as a lit road
+// home even through rain. Each lamp is a glow disc plus a bright core;
+// the chase phase runs with time, never with the plane, so it cannot be
+// mistaken for a signal meant for one pilot.
+export function drawRunwayEdgeLights(ctx, cam, runway, time) {
+  const halfLen = runway.length / 2;
+  const halfWid = runway.width / 2 + 7;
+  const spacing = 70;
+  const count = Math.floor(runway.length / spacing);
+  for (let side = -1; side <= 1; side += 2) {
+    for (let i = 0; i <= count; i++) {
+      const z = runway.z - halfLen + i * spacing;
+      const x = runway.x + side * halfWid;
+      const p = billboard(ctx, cam, x, runway.height + 2, z);
+      if (!p || p.dist > 3400) continue;
+      const chase = 0.55 + 0.45 * Math.sin(time * 3.2 - i * 0.85);
+      const glowR = clamp(7 * p.s, 1.6, 15);
+      const grad = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, glowR * 2.6);
+      grad.addColorStop(0, `rgba(255, 214, 130, ${(0.75 * chase).toFixed(3)})`);
+      grad.addColorStop(1, 'rgba(255, 214, 130, 0)');
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, glowR * 2.6, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#ffe9b0';
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, Math.max(1.1, glowR * 0.42), 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+  // Threshold bar: a row of green lamps across the near end, the classic
+  // "land from here" sign, steady while the edge lights chase.
+  for (let i = -3; i <= 3; i++) {
+    const x = runway.x + i * (runway.width / 7);
+    const p = billboard(ctx, cam, x, runway.height + 2, runway.z - halfLen - 4);
+    if (!p || p.dist > 3400) continue;
+    const r = clamp(6 * p.s, 1.4, 12);
+    ctx.fillStyle = 'rgba(55, 224, 139, 0.35)';
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, r * 2.2, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#37e08b';
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, Math.max(1.1, r * 0.45), 0, Math.PI * 2);
+    ctx.fill();
+  }
+}

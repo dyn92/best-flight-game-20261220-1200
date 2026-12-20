@@ -8,7 +8,9 @@
 // render.js and hud.js.
 
 import { FEATS, REFITS, SCORE, SORTIES, clamp, lerp, wrapAngle } from './config.js';
-import { damage, groundContact, newPlane, stepPlane } from './flight.js';
+import {
+  damage, groundContact, landingVerdict, newPlane, stepPlane,
+} from './flight.js';
 import { createInput } from './input.js';
 import {
   buildSortie, checkRing, currentMission, dropCrate, objective,
@@ -19,6 +21,9 @@ import { drawDebrief, drawHud, drawPause, drawTitle } from './hud.js';
 import { createAudio } from './audio.js';
 import { scatterWorld, heightAt } from './world.js';
 import { stageShot } from './shots.js';
+import {
+  createWeather, stepWeather, drawRain, drawLightning, weatherReport,
+} from './weather.js';
 
 const canvas = document.getElementById('game');
 const ctx = canvas.getContext('2d');
@@ -79,6 +84,9 @@ function newState(level, score, refits = {}, feats = []) {
     hullCap: plane.hull,
     sortie: buildSortie(level, refits),
     scatter: scatterWorld(level),
+    weather: createWeather(level),
+    weatherNote: '',
+    thunderTimer: 0,
     camera: 'chase',
     camHeading: plane.heading,
     camPitch: -0.04,
@@ -311,7 +319,22 @@ function update(dt) {
     state.stick = stick;
     const prev = { x: plane.x, y: plane.y, z: plane.z };
     const gust = sortie.gust ? Math.sin(state.time * 0.7) * sortie.gust : 0;
-    stepPlane(plane, stick, dt, { x: sortie.wind.x + gust, z: sortie.wind.z + gust * 0.4 });
+    // Living weather: storm cells add turbulence on top of the steady
+    // wind, and the report line tells the pilot what she is in.
+    const turb = stepWeather(state.weather, plane, dt);
+    state.weatherNote = weatherReport(state.weather);
+    if (state.weather.flash > 0.7 && state.thunderTimer <= 0) {
+      state.thunderTimer = 6;
+      if (audio.thunder) audio.thunder(state.weather.rain);
+    }
+    state.thunderTimer = Math.max(0, state.thunderTimer - dt);
+    stepPlane(plane, stick, dt, {
+      x: sortie.wind.x + gust + turb.x,
+      z: sortie.wind.z + gust * 0.4 + turb.z,
+    });
+    // Turbulent lift is applied after the flight step so the wing's own
+    // sink model stays honest; the shove is small and always temporary.
+    if (!plane.landed) plane.y += turb.lift * dt;
     // Tuned-engine refit: extra pace when the throttle is well open.
     if (state.refits.engine && plane.throttle > 0.55 && !plane.landed) {
       plane.speed = Math.min(plane.speed + state.refits.engine * 3.2 * dt, 112 + state.refits.engine * 5);
@@ -359,6 +382,8 @@ function update(dt) {
     const contact = groundContact(plane);
     state.clearance = contact.clearance;
     if (!plane.landed && contact.kind === 'landed') {
+      // Capture the verdict before pitch/bank are levelled for rollout.
+      state.landingNote = landingVerdict(plane, sortie.wind);
       plane.landed = true;
       plane.y = contact.ground + 3;
       plane.pitch = 0;
@@ -402,7 +427,9 @@ function update(dt) {
     if (plane.landed && state.endTimer > 0) {
       state.endTimer -= dt;
       if (state.endTimer <= 0 && state.mode === 'play') {
-        finishSortie(true, 'The mail is delivered and the courier is home for tea.');
+        const note = state.landingNote ? ` She ${state.landingNote}.` : '';
+        const sky = state.weatherNote ? ` Weather: ${state.weatherNote.toLowerCase()}.` : '';
+        finishSortie(true, `The mail is delivered and the courier is home for tea.${note}${sky}`);
       }
     }
     // Taking off again after an early or rough touchdown.
@@ -476,6 +503,10 @@ function frame(now) {
   if (!state.frozen && state.mode !== 'pause') update(dt);
   if (state.mode === 'pause') audio.engine(0, 0, false);
   renderScene(ctx, state, w, h);
+  // Weather sits between the world and the panel: rain on the glass,
+  // lightning over everything, instruments still readable on top.
+  drawRain(ctx, state.weather, w, h, state.sortie.wind.x, state.plane.speed);
+  drawLightning(ctx, state.weather, w, h);
   if (state.mode === 'title') {
     drawTitle(ctx, state, w, h);
   } else {

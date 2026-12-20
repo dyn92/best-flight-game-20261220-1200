@@ -104,5 +104,32 @@ export function createAudio() {
     fanfare() {
       [523, 659, 784, 1046].forEach((f, i) => tone(f, i * 0.13, 0.55, 'triangle', 0.24));
     },
+    // Thunder: a low filtered noise roll that arrives a beat after the
+    // flash. Nearer strikes (heavier rain) crack louder and shorter;
+    // distant ones just mutter over the lagoon.
+    thunder(rain = 0.5) {
+      if (!ctx) return;
+      const delay = 0.25 + (1 - rain) * 1.4;
+      const length = ctx.sampleRate * (1.6 + rain);
+      const buffer = ctx.createBuffer(1, length, ctx.sampleRate);
+      const data = buffer.getChannelData(0);
+      let last = 0;
+      for (let i = 0; i < length; i++) {
+        const white = Math.random() * 2 - 1;
+        // One-pole lowpass baked into the buffer: brown-ish rumble.
+        last = last * 0.96 + white * 0.04;
+        const envelope = Math.pow(1 - i / length, 1.8);
+        data[i] = last * 6 * envelope;
+      }
+      const source = ctx.createBufferSource();
+      source.buffer = buffer;
+      const filter = ctx.createBiquadFilter();
+      filter.type = 'lowpass';
+      filter.frequency.value = 160 + rain * 220;
+      const gain = ctx.createGain();
+      gain.gain.value = 0.25 + rain * 0.55;
+      source.connect(filter).connect(gain).connect(master);
+      source.start(ctx.currentTime + delay);
+    },
   };
 }

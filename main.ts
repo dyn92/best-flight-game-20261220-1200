@@ -7,7 +7,9 @@
 //   mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts
 //   node serve.ts        # then open http://localhost:8080 to play
 
-import { cpSync, existsSync, mkdirSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import {
+  cpSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync,
+} from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildDossier, DossierError, type DossierCaps } from './vendor/makefun-game.ts';
@@ -45,6 +47,49 @@ if (existsSync(shotsDir)) {
       console.error(`screenshot ${name} is ${size} bytes, over the ${caps.screenshots.max_bytes} cap`);
       process.exit(1);
     }
+  }
+}
+
+// Screenshot dimensions, read from the JPEG start-of-frame marker with
+// no image library: walk the marker segments until SOF0/SOF2, whose
+// payload carries height then width as big-endian 16-bit values. A
+// screenshot that is not a readable JPEG, or is portrait when the game
+// is landscape, is a hand-in mistake worth failing here, not at grading.
+function jpegSize(path: string): { width: number; height: number } | null {
+  const bytes = readFileSync(path);
+  if (bytes.length < 4 || bytes[0] !== 0xff || bytes[1] !== 0xd8) return null;
+  let offset = 2;
+  while (offset + 9 < bytes.length) {
+    if (bytes[offset] !== 0xff) return null;
+    const marker = bytes[offset + 1];
+    if (marker === 0xc0 || marker === 0xc2) {
+      return {
+        height: bytes.readUInt16BE(offset + 5),
+        width: bytes.readUInt16BE(offset + 7),
+      };
+    }
+    const segmentLength = bytes.readUInt16BE(offset + 2);
+    if (segmentLength < 2) return null;
+    offset += 2 + segmentLength;
+  }
+  return null;
+}
+
+if (existsSync(shotsDir)) {
+  for (const name of readdirSync(shotsDir).filter((n) => n.endsWith('.jpg'))) {
+    const size = jpegSize(join(shotsDir, name));
+    if (!size) {
+      console.error(`screenshot ${name} is not a readable JPEG`);
+      process.exit(1);
+    }
+    if (size.width < 640 || size.height < 360 || size.width <= size.height) {
+      console.error(
+        `screenshot ${name} is ${size.width}x${size.height}; ` +
+        'the game is landscape and screenshots must read at a glance',
+      );
+      process.exit(1);
+    }
+    console.log(`screenshot ${name}: ${size.width}x${size.height}`);
   }
 }
 

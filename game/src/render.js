@@ -13,7 +13,7 @@ import { predictDrop } from './missions.js';
 import { drawAircraft, drawCockpitFrame } from './aircraft.js';
 import {
   billboard, drawBalloon, drawClouds, drawCrate, drawDrone, drawHouse,
-  drawLighthouse, drawPickup, drawTree,
+  drawLighthouse, drawPickup, drawRunwayEdgeLights, drawTree, drawWindsock,
 } from './scenery.js';
 
 // Build the camera for one frame. Heading/pitch come from the smoothed
@@ -493,6 +493,15 @@ export function renderScene(ctx, state, w, h) {
   drawTerrain(ctx, cam, plane);
   drawCargoTarget(ctx, cam, time);
   drawRunway(ctx, cam, plane, time);
+  // Lit strip furniture: chasing edge lights, green threshold bar, and
+  // the windsock streaming beside the touchdown zone.
+  drawRunwayEdgeLights(ctx, cam, WORLD.runway, time);
+  drawWindsock(
+    ctx, cam,
+    { x: 105, z: 2400, h: heightAt(105, 2400) },
+    sortie.wind,
+    time,
+  );
 
   // Drop predictor: an amber X where the crate would land if released now,
   // green when that spot is inside the village target.

@@ -148,3 +148,50 @@ export function damage(plane, amount) {
   plane.shake = 1;
   return true;
 }
+
+// Wind components relative to the nose, for the HUD and for landing
+// judgement: headwind is the part of the wind blowing against the
+// direction of travel (positive slows the groundspeed and shortens the
+// landing roll), crosswind is the part pushing her sideways off the
+// centreline (positive pushes right). Both in metres per second.
+export function windComponents(plane, wind) {
+  const f = forwardOf(plane.heading);
+  const r = rightOf(plane.heading);
+  return {
+    headwind: -(wind.x * f.x + wind.z * f.z),
+    crosswind: wind.x * r.x + wind.z * r.z,
+  };
+}
+
+// Groundspeed along the heading: airspeed plus whatever the wind adds
+// or steals. This is the number that decides how much strip the landing
+// roll eats, and why a headwind landing feels like cheating.
+export function groundSpeedOf(plane, wind) {
+  const { headwind } = windComponents(plane, wind);
+  return Math.cos(plane.pitch) * plane.speed - headwind;
+}
+
+// Crab angle, in radians, that cancels the crosswind: point the nose
+// this far into the wind and the ground track stays straight. Capped so
+// a storm gust never asks for a sideways aeroplane.
+export function crabAngle(plane, wind) {
+  const { crosswind } = windComponents(plane, wind);
+  const ratio = clamp(crosswind / Math.max(plane.speed, 20), -0.45, 0.45);
+  return -Math.asin(ratio);
+}
+
+// A plain-words landing verdict from the numbers at touchdown, used by
+// the debrief so the pilot learns why a landing scored what it did.
+export function landingVerdict(plane, wind) {
+  const { headwind, crosswind } = windComponents(plane, wind);
+  const notes = [];
+  if (plane.vy >= -2) notes.push('kissed the strip');
+  else if (plane.vy >= -5) notes.push('firm but fair');
+  else notes.push('arrived like a dropped piano');
+  if (Math.abs(crosswind) > 6) notes.push('in a hard crosswind');
+  else if (Math.abs(crosswind) > 3) notes.push('with a crosswind to mind');
+  if (headwind > 5) notes.push('helped by a headwind');
+  if (headwind < -3) notes.push('despite a tailwind');
+  if (Math.abs(plane.bank) > 0.22) notes.push('one wheel first');
+  return notes.join(', ');
+}
