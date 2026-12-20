@@ -1,0 +1,85 @@
+/* style.css — the page around the canvas: full-bleed game, touch buttons,
+   and the screen-reader status line. All game art is canvas-drawn. */
+
+html,
+body {
+  margin: 0;
+  height: 100%;
+  overflow: hidden;
+  background: #274e79;
+  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+
+#game {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  touch-action: none;
+  cursor: grab;
+}
+
+#game:active {
+  cursor: grabbing;
+}
+
+/* Read aloud, never shown: the status line screen readers announce. */
+#status {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+#touch-controls {
+  position: fixed;
+  right: 14px;
+  bottom: 168px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  z-index: 5;
+}
+
+#touch-controls button {
+  min-width: 76px;
+  padding: 12px 10px;
+  border-radius: 12px;
+  border: 1.5px solid rgba(255, 209, 102, 0.65);
+  background: rgba(18, 28, 36, 0.72);
+  color: #fff7dd;
+  font: bold 14px system-ui, sans-serif;
+  letter-spacing: 0.04em;
+  cursor: pointer;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+#touch-controls button:hover {
+  background: rgba(38, 52, 64, 0.85);
+}
+
+#touch-controls button:active {
+  background: rgba(228, 87, 46, 0.85);
+}
+
+#drop-btn {
+  border-color: rgba(255, 138, 112, 0.8);
+}
+
+/* On a desktop with a keyboard the buttons stay out of the way until the
+   pointer comes near; on touch screens they are always there. */
+@media (hover: hover) and (pointer: fine) {
+  #touch-controls {
+    opacity: 0.35;
+    transition: opacity 0.25s ease;
+  }
+
+  #touch-controls:hover {
+    opacity: 1;
+  }
+}

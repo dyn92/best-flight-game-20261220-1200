@@ -1,0 +1,341 @@
+// scenery.js — everything that stands on or floats over the islands:
+// pine trees, village houses, the lighthouse, balloons, rival drones,
+// pickups, the cargo crate under its parachute, and the clouds.
+//
+// Every sprite here is a billboard: a flat shape drawn at the screen
+// position of a world point, sized in metres through the camera
+// projection (p.s is pixels-per-metre at that depth). Sizes are capped
+// so nothing balloons absurdly when the plane skims right past it, and
+// anything too small to read is skipped entirely.
+
+import { clamp } from './config.js';
+
+// Project a world point for billboard drawing. Returns the screen
+// position plus `dist` (camera-space depth) for sorting/culling, or
+// null when the point is behind the camera.
+export function billboard(ctx, cam, x, y, z) {
+  const p = cam.project(x, y, z);
+  if (!p) return null;
+  return { ...p, dist: p.z };
+}
+
+// A three-tier pine: soft ground shadow, short trunk, stacked triangles
+// in one of three greens picked by the tree's fixed tone value.
+export function drawTree(ctx, p, tree) {
+  const s = p.s * tree.s;
+  const height = Math.min(27 * s, 175);
+  if (height < 3) return;
+  // Ground shadow, offset a touch toward the viewer.
+  ctx.fillStyle = 'rgba(20,50,30,0.35)';
+  ctx.beginPath();
+  ctx.ellipse(p.x + height * 0.16, p.y, height * 0.3, height * 0.07, 0, 0, Math.PI * 2);
+  ctx.fill();
+  // Trunk.
+  ctx.fillStyle = '#5a4632';
+  ctx.fillRect(p.x - height * 0.035, p.y - height * 0.22, height * 0.07, height * 0.22);
+  // Canopy tiers, widest at the bottom.
+  const greens = ['#2e6b3a', '#357847', '#2a5f36'];
+  ctx.fillStyle = greens[Math.floor(tree.tone * 3) % 3];
+  for (let i = 0; i < 3; i++) {
+    const wdt = height * (0.52 - i * 0.13);
+    const baseY = p.y - height * (0.16 + i * 0.26);
+    ctx.beginPath();
+    ctx.moveTo(p.x - wdt / 2, baseY);
+    ctx.lineTo(p.x, baseY - height * 0.42);
+    ctx.lineTo(p.x + wdt / 2, baseY);
+    ctx.closePath();
+    ctx.fill();
+  }
+  // A dawn-lit tip so the silhouette catches the light.
+  ctx.fillStyle = 'rgba(255,217,138,0.35)';
+  ctx.beginPath();
+  ctx.moveTo(p.x - height * 0.05, p.y - height * 0.92);
+  ctx.lineTo(p.x, p.y - height * 1.0);
+  ctx.lineTo(p.x + height * 0.05, p.y - height * 0.92);
+  ctx.closePath();
+  ctx.fill();
+}
+
+// A village cottage: painted walls, pitched roof, two lit windows and a
+// door. Wall and roof colours come from the scatter data, so each
+// village keeps its own palette.
+export function drawHouse(ctx, p, house) {
+  const s = p.s;
+  const wdt = Math.min(house.w * s, 140);
+  const hgt = wdt * 0.62;
+  if (wdt < 4) return;
+  // Soft ground shadow to seat the cottage on the terrain.
+  ctx.fillStyle = 'rgba(20,50,30,0.28)';
+  ctx.beginPath();
+  ctx.ellipse(p.x + wdt * 0.12, p.y, wdt * 0.58, hgt * 0.1, 0, 0, Math.PI * 2);
+  ctx.fill();
+  // Walls.
+  ctx.fillStyle = house.tone;
+  ctx.fillRect(p.x - wdt / 2, p.y - hgt, wdt, hgt);
+  // Pitched roof with a slight overhang.
+  ctx.beginPath();
+  ctx.moveTo(p.x - wdt * 0.62, p.y - hgt);
+  ctx.lineTo(p.x, p.y - hgt * 1.62);
+  ctx.lineTo(p.x + wdt * 0.62, p.y - hgt);
+  ctx.closePath();
+  ctx.fillStyle = house.roof;
+  ctx.fill();
+  // Windows, lit for dawn.
+  ctx.fillStyle = '#ffd98a';
+  ctx.fillRect(p.x - wdt * 0.28, p.y - hgt * 0.72, wdt * 0.18, hgt * 0.24);
+  ctx.fillRect(p.x + wdt * 0.12, p.y - hgt * 0.72, wdt * 0.18, hgt * 0.24);
+  // Door.
+  ctx.fillStyle = '#6b4a2f';
+  ctx.fillRect(p.x - wdt * 0.09, p.y - hgt * 0.52, wdt * 0.18, hgt * 0.52);
+}
+
+// The striped lighthouse on its headland, with a slowly sweeping beam.
+// Culled beyond 3.2 km, where it would be a few pixels of noise.
+export function drawLighthouse(ctx, cam, lh, time) {
+  const base = billboard(ctx, cam, lh.x, lh.h, lh.z);
+  if (!base || base.dist > 3200) return;
+  const s = base.s;
+  const hgt = 72 * s;
+  const wdt = 13 * s;
+  // Rocky footing under the tower.
+  ctx.fillStyle = 'rgba(38,49,58,0.45)';
+  ctx.beginPath();
+  ctx.ellipse(base.x, base.y, wdt * 0.9, Math.max(2, 2.2 * s), 0, 0, Math.PI * 2);
+  ctx.fill();
+  // Five tapering bands, alternating cream and signal orange.
+  for (let i = 0; i < 5; i++) {
+    ctx.fillStyle = i % 2 ? '#e4572e' : '#f7efe0';
+    const y0 = base.y - (hgt / 5) * i;
+    const taper = 1 - i * 0.09;
+    ctx.fillRect(base.x - (wdt * taper) / 2, y0 - hgt / 5, wdt * taper, hgt / 5);
+  }
+  // Lamp room cap.
+  ctx.fillStyle = '#26313a';
+  ctx.fillRect(base.x - wdt * 0.34, base.y - hgt - 7 * s, wdt * 0.68, 7 * s);
+  const lampY = base.y - hgt - 3.5 * s;
+  // Rotating beam: a translucent wedge that swings with time. Only the
+  // horizontal reach is drawn — the wedge stays level for readability.
+  const beamA = time * 0.7;
+  ctx.save();
+  ctx.globalAlpha = 0.16;
+  ctx.beginPath();
+  ctx.moveTo(base.x, lampY);
+  ctx.lineTo(base.x + Math.cos(beamA) * 190 * s, lampY - 17 * s);
+  ctx.lineTo(base.x + Math.cos(beamA) * 190 * s, lampY + 17 * s);
+  ctx.closePath();
+  ctx.fillStyle = '#ffe9b0';
+  ctx.fill();
+  ctx.restore();
+  // The lamp itself.
+  ctx.beginPath();
+  ctx.arc(base.x, lampY, clamp(2.6 * s, 2, 10), 0, Math.PI * 2);
+  ctx.fillStyle = '#fff3cf';
+  ctx.fill();
+}
+
+// A hot-air balloon: striped envelope (nested ellipses), rigging lines
+// and a wicker basket, bobbing gently on its own phase.
+export function drawBalloon(ctx, p, balloon, time) {
+  const s = p.s;
+  const r = Math.min(balloon.r * 0.55 * s, 92);
+  if (r < 3) return;
+  const bobY = Math.sin(time * 0.8 + balloon.bob) * 4 * s;
+  const cy = p.y + bobY;
+  // Envelope stripes, drawn wide-to-narrow so the centre stripe sits on
+  // top; the loop stops once the middle stripe is painted.
+  for (let i = -2; i <= 2; i++) {
+    ctx.beginPath();
+    ctx.ellipse(p.x, cy, r * (1 - Math.abs(i) * 0.22), r * 1.12, 0, 0, Math.PI * 2);
+    ctx.fillStyle = i % 2 ? '#f7efe0' : balloon.hue;
+    ctx.globalAlpha = i === 0 ? 1 : 0.85;
+    ctx.fill();
+    ctx.globalAlpha = 1;
+    if (i === 0) break;
+  }
+  // Rigging from envelope to basket.
+  ctx.strokeStyle = 'rgba(60,45,30,0.8)';
+  ctx.lineWidth = clamp(0.35 * s, 1, 3);
+  ctx.beginPath();
+  ctx.moveTo(p.x - r * 0.4, cy + r * 0.95);
+  ctx.lineTo(p.x - r * 0.22, cy + r * 1.5);
+  ctx.moveTo(p.x + r * 0.4, cy + r * 0.95);
+  ctx.lineTo(p.x + r * 0.22, cy + r * 1.5);
+  ctx.stroke();
+  // Basket, with a darker rim along the top edge.
+  ctx.fillStyle = '#8a5a33';
+  ctx.fillRect(p.x - r * 0.26, cy + r * 1.5, r * 0.52, r * 0.4);
+  ctx.fillStyle = '#6b4a2f';
+  ctx.fillRect(p.x - r * 0.28, cy + r * 1.5, r * 0.56, Math.max(1.5, r * 0.07));
+}
+
+// A rival quadcopter: X-frame arms, four blurred rotor discs, a dark
+// body and a blinking red eye. The blink phase is per-drone so a swarm
+// never pulses in unison.
+export function drawDrone(ctx, p, time, phase) {
+  const s = p.s;
+  const r = Math.min(10 * s, 76);
+  if (r < 3) return;
+  // Arms.
+  ctx.strokeStyle = '#2b333c';
+  ctx.lineWidth = clamp(0.9 * s, 1.4, 6);
+  ctx.beginPath();
+  ctx.moveTo(p.x - r, p.y - r * 0.3);
+  ctx.lineTo(p.x + r, p.y + r * 0.3);
+  ctx.moveTo(p.x + r, p.y - r * 0.3);
+  ctx.lineTo(p.x - r, p.y + r * 0.3);
+  ctx.stroke();
+  // Rotor blur discs at the four arm ends.
+  for (const [dx, dy] of [[-1, -0.3], [1, -0.3], [-1, 0.3], [1, 0.3]]) {
+    ctx.save();
+    ctx.globalAlpha = 0.35;
+    ctx.beginPath();
+    ctx.ellipse(p.x + dx * r, p.y + dy * r, r * 0.52, r * 0.13, 0, 0, Math.PI * 2);
+    ctx.fillStyle = '#cfd8dc';
+    ctx.fill();
+    ctx.restore();
+  }
+  // Body.
+  ctx.beginPath();
+  ctx.ellipse(p.x, p.y, r * 0.42, r * 0.3, 0, 0, Math.PI * 2);
+  ctx.fillStyle = '#39424c';
+  ctx.fill();
+  // Blinking eye.
+  const eye = Math.sin(time * 6 + phase) > 0 ? '#ff4b3e' : '#8c2318';
+  ctx.beginPath();
+  ctx.arc(p.x, p.y, Math.max(1.6, r * 0.13), 0, Math.PI * 2);
+  ctx.fillStyle = eye;
+  ctx.fill();
+}
+
+// A floating pickup medallion: pulsing halo in the kind's colour, dark
+// disc with a gold rim, and a glyph — star, fuel can or repair cross.
+export function drawPickup(ctx, p, pickup, time) {
+  const s = p.s;
+  const bob = Math.sin(time * 2.2 + pickup.x) * 3 * s;
+  const cy = p.y + bob;
+  const r = Math.min(12 * s, 68);
+  if (r < 4) return;
+  const halo = pickup.kind === 'fuel' ? '#ff9d2e' : pickup.kind === 'repair' ? '#37e08b' : '#ffd166';
+  // Pulsing halo behind the disc.
+  ctx.save();
+  ctx.globalAlpha = 0.3 + Math.sin(time * 3) * 0.1;
+  ctx.beginPath();
+  ctx.arc(p.x, cy, r * 1.25, 0, Math.PI * 2);
+  ctx.fillStyle = halo;
+  ctx.fill();
+  ctx.restore();
+  // Disc and rim.
+  ctx.beginPath();
+  ctx.arc(p.x, cy, r, 0, Math.PI * 2);
+  ctx.fillStyle = 'rgba(20,34,44,0.88)';
+  ctx.fill();
+  ctx.strokeStyle = '#ffd166';
+  ctx.lineWidth = clamp(0.8 * s, 1.4, 5);
+  ctx.stroke();
+  // A faint inner ring for a minted-coin feel.
+  ctx.beginPath();
+  ctx.arc(p.x, cy, r * 0.82, 0, Math.PI * 2);
+  ctx.strokeStyle = 'rgba(255,209,102,0.35)';
+  ctx.lineWidth = clamp(0.35 * s, 1, 2.5);
+  ctx.stroke();
+  // Glyph.
+  ctx.fillStyle = '#fff7dd';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  if (pickup.kind === 'star') {
+    ctx.font = `${Math.max(10, r * 1.15)}px Georgia, serif`;
+    ctx.fillText('★', p.x, cy + r * 0.06);
+  } else if (pickup.kind === 'fuel') {
+    ctx.fillStyle = '#e4572e';
+    ctx.fillRect(p.x - r * 0.34, cy - r * 0.42, r * 0.68, r * 0.84);
+    ctx.fillStyle = '#fff7dd';
+    ctx.font = `bold ${Math.max(8, r * 0.42)}px system-ui, sans-serif`;
+    ctx.fillText('FUEL', p.x, cy);
+  } else {
+    ctx.fillStyle = '#37e08b';
+    ctx.fillRect(p.x - r * 0.14, cy - r * 0.44, r * 0.28, r * 0.88);
+    ctx.fillRect(p.x - r * 0.44, cy - r * 0.14, r * 0.88, r * 0.28);
+  }
+}
+
+// The cargo crate: a braced wooden box, with its two-tone parachute and
+// shroud lines while it is still falling under canopy.
+export function drawCrate(ctx, cam, crate) {
+  const p = billboard(ctx, cam, crate.x, crate.y, crate.z);
+  if (!p) return;
+  const s = p.s;
+  const box = Math.min(8 * s, 64);
+  if (crate.chute && !crate.landed) {
+    // Canopy: orange outer dome, cream inner dome.
+    ctx.beginPath();
+    ctx.arc(p.x, p.y - box * 1.5, box * 1.5, Math.PI, 0);
+    ctx.closePath();
+    ctx.fillStyle = '#e4572e';
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(p.x, p.y - box * 1.5, box * 0.95, Math.PI, 0);
+    ctx.closePath();
+    ctx.fillStyle = '#f7efe0';
+    ctx.fill();
+    // Shroud lines down to the crate corners.
+    ctx.strokeStyle = 'rgba(60,45,30,0.85)';
+    ctx.lineWidth = clamp(0.35 * s, 1, 3);
+    ctx.beginPath();
+    ctx.moveTo(p.x - box * 1.45, p.y - box * 1.5);
+    ctx.lineTo(p.x - box * 0.4, p.y - box * 0.4);
+    ctx.moveTo(p.x + box * 1.45, p.y - box * 1.5);
+    ctx.lineTo(p.x + box * 0.4, p.y - box * 0.4);
+    ctx.stroke();
+  }
+  // Box with edge frame and cross bracing.
+  ctx.fillStyle = '#a9743f';
+  ctx.fillRect(p.x - box / 2, p.y - box / 2, box, box * 0.82);
+  ctx.strokeStyle = '#6b4a2f';
+  ctx.lineWidth = clamp(0.5 * s, 1, 4);
+  ctx.strokeRect(p.x - box / 2, p.y - box / 2, box, box * 0.82);
+  ctx.beginPath();
+  ctx.moveTo(p.x - box / 2, p.y - box / 2);
+  ctx.lineTo(p.x + box / 2, p.y + box * 0.32);
+  ctx.moveTo(p.x + box / 2, p.y - box / 2);
+  ctx.lineTo(p.x - box / 2, p.y + box * 0.32);
+  ctx.stroke();
+}
+
+// Dawn clouds: clusters of overlapping puffs, warm-shadowed underneath
+// and cream on top, fading into the haze with distance. Only the
+// nearest twenty within range are drawn, far to near, and clouds the
+// plane is about to enter are skipped so they never white out the view.
+export function drawClouds(ctx, cam, clouds, time, plane) {
+  const sorted = clouds
+    .map((cloud) => ({ cloud, p: billboard(ctx, cam, cloud.x, cloud.y, cloud.z) }))
+    .filter((entry) => entry.p && entry.p.dist < 4200)
+    .sort((a, b) => b.p.dist - a.p.dist)
+    .slice(0, 20);
+  for (const { cloud, p } of sorted) {
+    const s = Math.min(p.s * cloud.s, 150);
+    if (s < 6 || p.dist < 180) continue;
+    ctx.save();
+    ctx.globalAlpha = clamp(1.15 - p.dist / 3800, 0.25, 0.92);
+    for (let i = 0; i < cloud.puffs; i++) {
+      const t = i / (cloud.puffs - 1) - 0.5;
+      const px = p.x + t * s * 2.1;
+      const py = p.y + Math.sin(cloud.seed + i * 1.7) * s * 0.16;
+      const pr = s * (0.62 - Math.abs(t) * 0.5);
+      // Warm shadowed belly.
+      ctx.fillStyle = 'rgba(243,226,205,0.55)';
+      ctx.beginPath();
+      ctx.ellipse(px, py, pr * 1.3, pr * 0.66, 0, 0, Math.PI * 2);
+      ctx.fill();
+      // Lit top.
+      ctx.fillStyle = 'rgba(255,250,240,0.85)';
+      ctx.beginPath();
+      ctx.ellipse(px, py - pr * 0.14, pr * 1.05, pr * 0.52, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+  // Reserved for future drift/animation hooks; kept in the signature so
+  // callers do not need to change when clouds start moving.
+  void time;
+  void plane;
+}
