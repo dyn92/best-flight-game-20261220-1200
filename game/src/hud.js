@@ -668,11 +668,58 @@ function drawMinimap(ctx, state, w, h) {
   ctx.restore();
 }
 
+/**
+ * Objective range chip under the wind compass: distance to the current
+ * job in metres or kilometres, time to run at the present groundspeed,
+ * and whether she is closing or opening. The arrow elsewhere says
+ * "that way"; this chip says "how long", which is what fuel planning
+ * and ring-run pacing actually need.
+ */
+function drawObjectiveRange(ctx, state, w, h) {
+  if (state.mode !== 'play') return;
+  const plane = state.plane;
+  const obj = objective(state.sortie, plane);
+  const dist = obj.distance;
+  const distLabel = dist >= 1000
+    ? `${(dist / 1000).toFixed(2)} KM`
+    : `${Math.round(dist)} M`;
+  // Closing speed along the bearing: groundspeed projected onto the
+  // direction of the target, so a beam reach reads near zero honestly.
+  const relBearing = wrapAngle(obj.bearing - plane.heading);
+  const closing = Math.cos(relBearing) * plane.speed;
+  const eta = closing > 4 ? dist / closing : null;
+  const etaLabel = eta === null
+    ? 'NOT CLOSING — TURN IN'
+    : eta < 60
+      ? `${Math.ceil(eta)} S TO RUN`
+      : `${Math.floor(eta / 60)}:${String(Math.ceil(eta % 60)).padStart(2, '0')} TO RUN`;
+  const lines = [
+    `${obj.label}`,
+    `${distLabel} · ${etaLabel}`,
+  ];
+  ctx.save();
+  ctx.font = 'bold 12px system-ui, sans-serif';
+  const tw = Math.max(...lines.map((line) => ctx.measureText(line).width));
+  rounded(ctx, 14, 196, tw + 22, 46, 9);
+  ctx.fillStyle = 'rgba(18,28,36,0.62)';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(255,209,102,0.35)';
+  ctx.lineWidth = 1.1;
+  ctx.stroke();
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#ffd166';
+  ctx.fillText(lines[0], 25, 215);
+  ctx.fillStyle = eta === null ? '#ff8a70' : '#fff7dd';
+  ctx.fillText(lines[1], 25, 233);
+  ctx.restore();
+}
+
 /** Full in-flight HUD: top layer, instrument panel, then warnings. */
 export function drawHud(ctx, state, w, h) {
   drawTopHud(ctx, state, w, h);
   drawPanel(ctx, state, w, h);
   drawWindCompass(ctx, state, w, h);
+  drawObjectiveRange(ctx, state, w, h);
   drawVerticalSpeed(ctx, state, w, h);
   drawWeatherAndEndurance(ctx, state, w, h);
   drawMinimap(ctx, state, w, h);

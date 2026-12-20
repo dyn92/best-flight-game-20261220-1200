@@ -25,6 +25,7 @@ import {
   createWeather, stepWeather, drawRain, drawLightning, weatherReport,
 } from './weather.js';
 import { createBirds, stepBirds } from './birds.js';
+import { createBoats, stepBoats } from './scenery.js';
 
 const canvas = document.getElementById('game');
 const ctx = canvas.getContext('2d');
@@ -87,6 +88,7 @@ function newState(level, score, refits = {}, feats = []) {
     scatter: scatterWorld(level),
     weather: createWeather(level),
     birds: createBirds(level),
+    boats: createBoats(),
     weatherNote: '',
     thunderTimer: 0,
     camera: 'chase',
@@ -299,6 +301,7 @@ function update(dt) {
   state.time += dt;
   stepDrones(sortie, state.time);
   stepBirds(state.birds, plane, dt);
+  stepBoats(state.boats, dt);
   for (const cloud of state.scatter.clouds) {
     cloud.x += cloud.drift * dt;
     if (cloud.x > 2900) cloud.x = -2900;
@@ -326,6 +329,7 @@ function update(dt) {
     // wind, and the report line tells the pilot what she is in.
     const turb = stepWeather(state.weather, plane, dt);
     state.weatherNote = weatherReport(state.weather);
+    if (audio.rain) audio.rain(state.weather.rain);
     if (state.weather.flash > 0.7 && state.thunderTimer <= 0) {
       state.thunderTimer = 6;
       if (audio.thunder) audio.thunder(state.weather.rain);

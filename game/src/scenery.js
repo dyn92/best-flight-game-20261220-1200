@@ -469,3 +469,90 @@ export function drawRunwayEdgeLights(ctx, cam, runway, time) {
     ctx.fill();
   }
 }
+
+// Fishing boats working the lagoon: a hull, a mast, a wake that widens
+// behind her. They sail slow straight legs between the islands and turn
+// at the ends, so the sea below the ring run is never quite still. Pure
+// scenery again — the courier's job is in the air — but a moving boat
+// gives the eye a groundspeed reference money cannot buy.
+export function createBoats() {
+  return [
+    { x: -420, z: 900, heading: 0.5, speed: 7, hue: '#b5522f', leg: 0 },
+    { x: 520, z: 300, heading: -0.9, speed: 6, hue: '#2e6b8a', leg: 0 },
+    { x: 240, z: 2050, heading: 2.6, speed: 5, hue: '#3e7d43', leg: 0 },
+    { x: -760, z: 2500, heading: 1.2, speed: 6.5, hue: '#c96a3a', leg: 0 },
+    { x: 900, z: 2400, heading: -2.2, speed: 5.5, hue: '#7d5a43', leg: 0 },
+  ];
+}
+
+export function stepBoats(boats, dt) {
+  for (const boat of boats) {
+    boat.leg += dt;
+    boat.x += Math.sin(boat.heading) * boat.speed * dt;
+    boat.z += Math.cos(boat.heading) * boat.speed * dt;
+    // Turn at the end of a leg, or when she strays too far from the
+    // archipelago: a slow swing through the wind, not a teleport.
+    const far = Math.hypot(boat.x, boat.z - 1400) > 2300;
+    if (boat.leg > 95 || far) {
+      boat.heading += Math.PI * 0.92;
+      boat.leg = 0;
+    }
+  }
+}
+
+export function drawBoats(ctx, cam, boats, time) {
+  for (const boat of boats) {
+    const p = billboard(ctx, cam, boat.x, 0, boat.z);
+    if (!p || p.dist > 3000) continue;
+    const s = clamp(p.s, 0.02, 2.4);
+    const hullW = 34 * s;
+    if (hullW < 3) continue;
+    const bob = Math.sin(time * 1.3 + boat.x * 0.01) * 1.6 * s;
+    ctx.save();
+    ctx.translate(p.x, p.y + bob);
+    // Wake: a widening V of foam behind the stern, fading with distance
+    // already handled by the projection scale.
+    ctx.strokeStyle = 'rgba(240, 250, 252, 0.5)';
+    ctx.lineWidth = Math.max(1, 2.2 * s);
+    ctx.beginPath();
+    ctx.moveTo(-hullW * 0.32, 2 * s);
+    ctx.lineTo(-hullW * 1.5, 16 * s);
+    ctx.moveTo(hullW * 0.32, 2 * s);
+    ctx.lineTo(hullW * 1.5, 16 * s);
+    ctx.stroke();
+    // Hull: a simple curved sheer with a painted stripe.
+    ctx.fillStyle = boat.hue;
+    ctx.beginPath();
+    ctx.moveTo(-hullW / 2, -4 * s);
+    ctx.quadraticCurveTo(0, 7 * s, hullW / 2, -4 * s);
+    ctx.lineTo(hullW * 0.38, -9 * s);
+    ctx.lineTo(-hullW * 0.38, -9 * s);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = 'rgba(255, 247, 221, 0.9)';
+    ctx.fillRect(-hullW * 0.38, -9 * s, hullW * 0.76, 2.4 * s);
+    // Mast and a cream sail, bellied by the same wind the pilot feels.
+    const mastH = 40 * s;
+    ctx.strokeStyle = '#5a4632';
+    ctx.lineWidth = Math.max(1, 2 * s);
+    ctx.beginPath();
+    ctx.moveTo(0, -8 * s);
+    ctx.lineTo(0, -8 * s - mastH);
+    ctx.stroke();
+    ctx.fillStyle = 'rgba(255, 250, 238, 0.96)';
+    ctx.beginPath();
+    ctx.moveTo(1.5 * s, -10 * s - mastH);
+    ctx.quadraticCurveTo(hullW * 0.52, -8 * s - mastH * 0.45, hullW * 0.34, -9 * s);
+    ctx.lineTo(1.5 * s, -9 * s);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = 'rgba(232, 207, 154, 0.9)';
+    ctx.beginPath();
+    ctx.moveTo(-1.5 * s, -10 * s - mastH * 0.82);
+    ctx.quadraticCurveTo(-hullW * 0.4, -8 * s - mastH * 0.4, -hullW * 0.3, -9 * s);
+    ctx.lineTo(-1.5 * s, -9 * s);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  }
+}

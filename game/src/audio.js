@@ -9,6 +9,7 @@ export function createAudio() {
   let engineOsc = null;
   let engineGain = null;
   let windGain = null;
+  let rainGain = null;
   let muted = false;
 
   function ensure() {
@@ -48,6 +49,21 @@ export function createAudio() {
     windGain.gain.value = 0;
     wind.connect(windFilter).connect(windGain).connect(master);
     wind.start();
+
+    // Rain hiss: the same noise buffer through a highpass, so it sits
+    // above the engine as a fine patter on the canopy. Gain follows the
+    // weather module's rain factor, set every frame from main.js.
+    const rain = ctx.createBufferSource();
+    rain.buffer = buffer;
+    rain.loop = true;
+    rain.playbackRate.value = 1.7;
+    const rainFilter = ctx.createBiquadFilter();
+    rainFilter.type = 'highpass';
+    rainFilter.frequency.value = 2400;
+    rainGain = ctx.createGain();
+    rainGain.gain.value = 0;
+    rain.connect(rainFilter).connect(rainGain).connect(master);
+    rain.start();
     return true;
   }
 
@@ -103,6 +119,31 @@ export function createAudio() {
     },
     fanfare() {
       [523, 659, 784, 1046].forEach((f, i) => tone(f, i * 0.13, 0.55, 'triangle', 0.24));
+    },
+    // Rain level, 0..1, smoothed so entering a squall swells instead of
+    // switching. Called every frame beside engine().
+    rain(level) {
+      if (!ctx || !rainGain) return;
+      rainGain.gain.setTargetAtTime(level * 0.14, ctx.currentTime, 0.4);
+    },
+    // A gull cry: two falling chirps, slightly detuned, the sound of
+    // every harbour at dawn. Fired when a flock scatters past the wing.
+    gull() {
+      if (!ctx) return;
+      for (const [at, base] of [[0, 1560], [0.22, 1320]]) {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        const t = ctx.currentTime + at;
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(base, t);
+        osc.frequency.exponentialRampToValueAtTime(base * 0.62, t + 0.18);
+        gain.gain.setValueAtTime(0, t);
+        gain.gain.linearRampToValueAtTime(0.05, t + 0.03);
+        gain.gain.exponentialRampToValueAtTime(0.001, t + 0.2);
+        osc.connect(gain).connect(master);
+        osc.start(t);
+        osc.stop(t + 0.24);
+      }
     },
     // Thunder: a low filtered noise roll that arrives a beat after the
     // flash. Nearer strikes (heavier rain) crack louder and shorter;

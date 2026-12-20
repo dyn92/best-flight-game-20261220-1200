@@ -13,8 +13,9 @@ import { predictDrop } from './missions.js';
 import { drawBirds } from './birds.js';
 import { drawAircraft, drawCockpitFrame } from './aircraft.js';
 import {
-  billboard, drawBalloon, drawClouds, drawCrate, drawDrone, drawHouse,
-  drawLighthouse, drawPickup, drawRunwayEdgeLights, drawTree, drawWindsock,
+  billboard, drawBalloon, drawBoats, drawClouds, drawCrate, drawDrone,
+  drawHouse, drawLighthouse, drawPickup, drawRunwayEdgeLights, drawTree,
+  drawWindsock,
 } from './scenery.js';
 
 // Build the camera for one frame. Heading/pitch come from the smoothed
@@ -493,6 +494,7 @@ export function renderScene(ctx, state, w, h) {
   drawSky(ctx, cam, w, h, time);
   drawTerrain(ctx, cam, plane);
   drawCargoTarget(ctx, cam, time);
+  if (state.boats) drawBoats(ctx, cam, state.boats, time);
   drawRunway(ctx, cam, plane, time);
   // Lit strip furniture: chasing edge lights, green threshold bar, and
   // the windsock streaming beside the touchdown zone.
