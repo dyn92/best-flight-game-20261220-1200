@@ -28,6 +28,18 @@ const MIME: Record<string, string> = {
 
 createServer((request, response) => {
   const url = new URL(request.url ?? '/', 'http://localhost');
+  // A tiny health endpoint for smoke tests and uptime checks: proves the
+  // server is Dawn Courier's without downloading the whole game.
+  if (url.pathname === '/healthz') {
+    response.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
+    response.end(JSON.stringify({
+      game: 'dawn-courier',
+      sorties: 9,
+      entry: 'best-flight-game-20261220-1200',
+      ok: true,
+    }));
+    return;
+  }
   let pathname: string;
   try {
     pathname = decodeURIComponent(url.pathname);

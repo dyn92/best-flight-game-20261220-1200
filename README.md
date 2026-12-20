@@ -17,7 +17,14 @@ node serve.ts
 # open http://localhost:8080
 ```
 
-Keyboard: arrows/WASD bank and climb · R/F throttle · SPACE drop crate · B air brake · C camera · P pause · M mute. Mouse drag steers, the wheel works the throttle, and touch buttons sit beside the panel.
+Keyboard: arrows/WASD bank and climb · R/F throttle · SPACE drop crate · B air brake · C camera · P pause · M mute · H controls card. Mouse drag steers, the wheel works the throttle, and touch buttons sit beside the panel.
+
+The server also answers `GET /healthz` with a small JSON identity card, handy for smoke tests:
+
+```sh
+curl http://localhost:8080/healthz
+# {"game":"dawn-courier","sorties":9,"entry":"best-flight-game-20261220-1200","ok":true}
+```
 
 ## Hand it in
 
