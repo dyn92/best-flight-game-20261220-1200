@@ -792,6 +792,53 @@ function drawFeatToast(ctx, state, w, h) {
   ctx.restore();
 }
 
+/**
+ * Controls overlay, toggled with H: every key on one card, plus the
+ * three jobs in order, for a pilot who joined mid-season. It dims the
+ * world but never pauses it — reading the card in a storm is its own
+ * lesson, and P is right there beside H.
+ */
+export function drawHelp(ctx, state, w, h) {
+  if (!state.helpOpen) return;
+  ctx.save();
+  ctx.fillStyle = 'rgba(10,18,26,0.62)';
+  ctx.fillRect(0, 0, w, h);
+  const cardW = 460;
+  const cardH = 430;
+  const x = (w - cardW) / 2;
+  const y = (h - cardH) / 2;
+  rounded(ctx, x, y, cardW, cardH, 16);
+  ctx.fillStyle = 'rgba(18,28,36,0.96)';
+  ctx.fill();
+  ctx.strokeStyle = AMBER;
+  ctx.lineWidth = 1.8;
+  ctx.stroke();
+  ctx.textAlign = 'center';
+  ctx.fillStyle = AMBER;
+  ctx.font = 'bold 26px Georgia, serif';
+  ctx.fillText('DAWN COURIER — CONTROLS', w / 2, y + 44);
+  ctx.font = '15px system-ui, sans-serif';
+  ctx.fillStyle = 'rgba(255,247,221,0.88)';
+  ctx.fillText('Thread the rings · drop the crate · bring her home', w / 2, y + 72);
+  let rowY = y + 112;
+  for (const [keys, action] of KEYS_HELP) {
+    ctx.textAlign = 'right';
+    ctx.font = 'bold 15px system-ui, sans-serif';
+    ctx.fillStyle = '#7fd4ff';
+    ctx.fillText(keys, w / 2 - 18, rowY);
+    ctx.textAlign = 'left';
+    ctx.font = '15px system-ui, sans-serif';
+    ctx.fillStyle = '#fff7dd';
+    ctx.fillText(action, w / 2 + 18, rowY);
+    rowY += 27;
+  }
+  ctx.textAlign = 'center';
+  ctx.font = 'italic 14px Georgia, serif';
+  ctx.fillStyle = 'rgba(255,247,221,0.75)';
+  ctx.fillText('H closes this card · P pauses · M mutes', w / 2, y + cardH - 24);
+  ctx.restore();
+}
+
 /** Full in-flight HUD: top layer, instrument panel, then warnings. */
 export function drawHud(ctx, state, w, h) {
   drawTopHud(ctx, state, w, h);
@@ -804,6 +851,7 @@ export function drawHud(ctx, state, w, h) {
   drawBriefing(ctx, state, w, h);
   drawFeatToast(ctx, state, w, h);
   drawWarnings(ctx, state, w, h);
+  drawHelp(ctx, state, w, h);
 }
 
 /**

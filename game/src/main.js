@@ -272,6 +272,9 @@ const input = createInput(canvas, {
     audio.unlock();
     say(audio.setMuted(!audio.isMuted()) ? 'SOUND OFF' : 'SOUND ON', 1.2);
   },
+  onHelp() {
+    state.helpOpen = !state.helpOpen;
+  },
   onGesture() {
     audio.unlock();
     if (state.mode === 'title') startSortie(1, 0, {}, []);

@@ -130,6 +130,7 @@ export const KEYS_HELP = [
   ['C', 'chase / cockpit camera'],
   ['P', 'pause'],
   ['M', 'mute'],
+  ['H', 'controls card'],
 ];
 
 export const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));

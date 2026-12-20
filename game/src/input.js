@@ -29,6 +29,7 @@ export function createInput(canvas, hooks) {
     if (k === 'c') hooks.onCamera();
     if (k === 'p' || k === 'escape') hooks.onPause();
     if (k === 'm') hooks.onMute();
+    if (k === 'h' && hooks.onHelp) hooks.onHelp();
     if (['1', '2', '3'].includes(k) && hooks.onNumber) hooks.onNumber(Number(k));
   };
   const up = (e) => keys.delete(e.key.toLowerCase());
