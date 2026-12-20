@@ -84,7 +84,10 @@ function cellStrengthAt(cell, x, z, time) {
   if (dist >= cell.radius) return 0;
   const falloff = 1 - dist / cell.radius;
   const breath = 0.82 + 0.18 * Math.sin(time * cell.breathRate * Math.PI * 2 + cell.phase);
-  return cell.strength * falloff * falloff * breath;
+  // A broad shoulder, not a spike: inside half the radius she is properly
+  // in it, and the edge is a gradient she can feel coming.
+  const shoulder = falloff < 0.5 ? falloff * 1.4 : 0.7 + (falloff - 0.5) * 0.6;
+  return cell.strength * shoulder * breath;
 }
 
 // Advance the weather one frame and sample it at the plane. Returns the
