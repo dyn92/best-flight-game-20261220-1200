@@ -83,3 +83,19 @@ body {
     opacity: 1;
   }
 }
+
+/* Keyboard focus must be visible even over a dawn sky: a warm ring on
+   the touch buttons when tabbed to, never the browser's faint default. */
+#touch-controls button:focus-visible {
+  outline: 3px solid #ffd166;
+  outline-offset: 2px;
+  opacity: 1;
+}
+
+/* Reduced motion: the game itself is motion, but page chrome should not
+   add its own — kill the touch-controls fade transition. */
+@media (prefers-reduced-motion: reduce) {
+  #touch-controls {
+    transition: none;
+  }
+}

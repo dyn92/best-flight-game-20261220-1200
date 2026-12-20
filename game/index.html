@@ -5,6 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Dawn Courier — an archipelago flight game</title>
 <meta name="description" content="Thread golden rings, drop a cargo crate on the village, and land at home. A complete flight game in the browser: throttle, stall, fuel, drones and dawn over the islands.">
+<meta name="theme-color" content="#274e79">
+<meta name="color-scheme" content="dark">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E✈%3C/text%3E%3C/svg%3E">
 <link rel="stylesheet" href="./src/style.css">
 </head>
@@ -16,6 +18,12 @@
   <button id="thr-down" type="button" title="Throttle down">THR −</button>
   <button id="drop-btn" type="button" title="Drop the cargo crate (Space)">DROP</button>
 </div>
+<noscript>
+  <p style="color:#fff7dd;font-family:system-ui,sans-serif;padding:2rem">
+    Dawn Courier needs JavaScript to fly. Enable it and reload — the
+    archipelago, the rings and the home strip will be waiting.
+  </p>
+</noscript>
 <script type="module" src="./src/main.js"></script>
 </body>
 </html>
