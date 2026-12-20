@@ -103,6 +103,8 @@ if (existsSync(shotsDir)) {
 try {
   writeFileSync(join(out, 'dossier.json'), buildDossier(out, caps));
   console.log('dossier.json written to', out);
+  console.log('Dawn Courier hand-in complete: game/, screenshots/, dossier.json');
+  console.log('Nine sorties, living weather, gulls, boats and a logbook.');
 } catch (err) {
   if (err instanceof DossierError) {
     console.error('buildDossier refused this entry:', err.message);
