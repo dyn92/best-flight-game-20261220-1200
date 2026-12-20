@@ -14,7 +14,8 @@ import { drawBirds } from './birds.js';
 import { drawAircraft, drawCockpitFrame } from './aircraft.js';
 import {
   billboard, drawBalloon, drawBoats, drawClouds, drawCrate, drawDrone,
-  drawHouse, drawLighthouse, drawPickup, drawRunwayEdgeLights, drawTree,
+  drawHarbour, drawHouse, drawLighthouse, drawPickup, drawRunwayEdgeLights,
+  drawTree,
   drawWindsock,
 } from './scenery.js';
 
@@ -495,6 +496,7 @@ export function renderScene(ctx, state, w, h) {
   drawTerrain(ctx, cam, plane);
   drawCargoTarget(ctx, cam, time);
   if (state.boats) drawBoats(ctx, cam, state.boats, time);
+  drawHarbour(ctx, cam, time);
   drawRunway(ctx, cam, plane, time);
   // Lit strip furniture: chasing edge lights, green threshold bar, and
   // the windsock streaming beside the touchdown zone.

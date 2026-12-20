@@ -714,6 +714,32 @@ function drawObjectiveRange(ctx, state, w, h) {
   ctx.restore();
 }
 
+/**
+ * Sortie briefing card: the dispatcher's one line of context, shown for
+ * the first seconds of a sortie under the mission card, then gone. It
+ * fades rather than vanishing, so it never startles mid-ring.
+ */
+function drawBriefing(ctx, state, w, h) {
+  if (!state.briefing || state.mode !== 'play') return;
+  const remaining = (state.briefingUntil || 0) - state.time;
+  if (remaining <= 0) return;
+  const alpha = Math.min(1, remaining / 1.6);
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  ctx.font = 'italic 16px Georgia, serif';
+  const tw = ctx.measureText(state.briefing).width;
+  rounded(ctx, (w - tw) / 2 - 20, h * 0.155, tw + 40, 36, 10);
+  ctx.fillStyle = 'rgba(18,28,36,0.66)';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(255,209,102,0.4)';
+  ctx.lineWidth = 1.1;
+  ctx.stroke();
+  ctx.fillStyle = '#fff7dd';
+  ctx.textAlign = 'center';
+  ctx.fillText(state.briefing, w / 2, h * 0.155 + 24);
+  ctx.restore();
+}
+
 /** Full in-flight HUD: top layer, instrument panel, then warnings. */
 export function drawHud(ctx, state, w, h) {
   drawTopHud(ctx, state, w, h);
@@ -723,6 +749,7 @@ export function drawHud(ctx, state, w, h) {
   drawVerticalSpeed(ctx, state, w, h);
   drawWeatherAndEndurance(ctx, state, w, h);
   drawMinimap(ctx, state, w, h);
+  drawBriefing(ctx, state, w, h);
   drawWarnings(ctx, state, w, h);
 }
 

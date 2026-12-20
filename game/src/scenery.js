@@ -556,3 +556,93 @@ export function drawBoats(ctx, cam, boats, time) {
     ctx.restore();
   }
 }
+
+// The home harbour: a stone pier reaching into the lagoon beside the
+// strip, lamp posts along it, crates stacked for the morning boat, and
+// a breakwater of tumbled rocks. It gives the landing pilot a landmark
+// on the downwind leg and the village a reason to exist.
+export function drawHarbour(ctx, cam, time) {
+  const pier = { x0: 300, z0: 2520, x1: 520, z1: 2380 };
+  const a = billboard(ctx, cam, pier.x0, 4, pier.z0);
+  const b = billboard(ctx, cam, pier.x1, 4, pier.z1);
+  if (!a || !b || a.dist > 3400) return;
+  const s = clamp(a.s, 0.02, 2.2);
+  ctx.save();
+  // Pier deck: a tapering quad from shore to pier head, drawn as a
+  // thick line in screen space with a pale top edge.
+  ctx.strokeStyle = '#8a7a63';
+  ctx.lineWidth = Math.max(2, 13 * s);
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.moveTo(a.x, a.y);
+  ctx.lineTo(b.x, b.y);
+  ctx.stroke();
+  ctx.strokeStyle = '#c9b896';
+  ctx.lineWidth = Math.max(1, 5 * s);
+  ctx.beginPath();
+  ctx.moveTo(a.x, a.y - 3 * s);
+  ctx.lineTo(b.x, b.y - 3 * s);
+  ctx.stroke();
+  // Piles under the deck, and their reflections shivering in the water.
+  ctx.strokeStyle = 'rgba(90, 70, 50, 0.85)';
+  ctx.lineWidth = Math.max(1, 2.4 * s);
+  for (let i = 0; i <= 6; i++) {
+    const t = i / 6;
+    const px = a.x + (b.x - a.x) * t;
+    const py = a.y + (b.y - a.y) * t;
+    ctx.beginPath();
+    ctx.moveTo(px, py);
+    ctx.lineTo(px, py + 12 * s);
+    ctx.stroke();
+    ctx.strokeStyle = 'rgba(240, 250, 252, 0.28)';
+    ctx.beginPath();
+    const wobble = Math.sin(time * 2.2 + i * 1.7) * 2.4 * s;
+    ctx.moveTo(px - 5 * s + wobble, py + 14 * s);
+    ctx.lineTo(px + 5 * s + wobble, py + 14 * s);
+    ctx.stroke();
+    ctx.strokeStyle = 'rgba(90, 70, 50, 0.85)';
+  }
+  // Lamp posts: warm dots that will still be burning when she lands.
+  for (let i = 0; i <= 4; i++) {
+    const t = i / 4;
+    const px = a.x + (b.x - a.x) * t;
+    const py = a.y + (b.y - a.y) * t;
+    const lampH = 17 * s;
+    ctx.strokeStyle = '#39424c';
+    ctx.lineWidth = Math.max(1, 1.8 * s);
+    ctx.beginPath();
+    ctx.moveTo(px, py - 4 * s);
+    ctx.lineTo(px, py - 4 * s - lampH);
+    ctx.stroke();
+    const glow = ctx.createRadialGradient(px, py - 4 * s - lampH, 0, px, py - 4 * s - lampH, 13 * s);
+    glow.addColorStop(0, 'rgba(255, 214, 130, 0.85)');
+    glow.addColorStop(1, 'rgba(255, 214, 130, 0)');
+    ctx.fillStyle = glow;
+    ctx.beginPath();
+    ctx.arc(px, py - 4 * s - lampH, 13 * s, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#ffe9b0';
+    ctx.beginPath();
+    ctx.arc(px, py - 4 * s - lampH, Math.max(1.2, 2.2 * s), 0, Math.PI * 2);
+    ctx.fill();
+  }
+  // Crates and barrels waiting for the boat, stacked at the pier head.
+  const crate = (cx, cy, size, tone) => {
+    ctx.fillStyle = tone;
+    ctx.fillRect(cx - size / 2, cy - size, size, size);
+    ctx.strokeStyle = 'rgba(70, 50, 30, 0.7)';
+    ctx.lineWidth = Math.max(0.8, s);
+    ctx.strokeRect(cx - size / 2, cy - size, size, size);
+    ctx.beginPath();
+    ctx.moveTo(cx - size / 2, cy - size);
+    ctx.lineTo(cx + size / 2, cy);
+    ctx.moveTo(cx + size / 2, cy - size);
+    ctx.lineTo(cx - size / 2, cy);
+    ctx.stroke();
+  };
+  const cs = Math.max(3, 11 * s);
+  crate(b.x - cs * 0.7, b.y - 4 * s, cs, '#b08954');
+  crate(b.x + cs * 0.45, b.y - 4 * s, cs * 0.85, '#9c7a4a');
+  crate(b.x - cs * 0.15, b.y - 4 * s - cs, cs * 0.8, '#c09a63');
+  ctx.restore();
+}

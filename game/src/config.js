@@ -66,15 +66,42 @@ export const MISSIONS = [
 // The nine-sortie campaign: each landing earns a refit, the wind rises,
 // and from sortie 4 the storm fronts roll in over the archipelago.
 export const SORTIES = [
-  { name: 'FIRST LIGHT', weather: 'calm dawn' },
-  { name: 'TRADE WINDS', weather: 'crosswind' },
-  { name: 'THE LONG LAGOON', weather: 'gusting' },
-  { name: 'SQUALL LINE', weather: 'storm front' },
-  { name: 'NIGHT MAIL', weather: 'storm front' },
-  { name: 'THE NARROW SEA', weather: 'hard gusts' },
-  { name: 'TYPHOON EDGE', weather: 'storm front' },
-  { name: 'LAST FUEL', weather: 'storm front' },
-  { name: 'HOME BY DAWN', weather: 'the big blow' },
+  {
+    name: 'FIRST LIGHT', weather: 'calm dawn',
+    briefing: 'Medicine for the village, and the sky is kind. Learn her manners.',
+  },
+  {
+    name: 'TRADE WINDS', weather: 'crosswind',
+    briefing: 'The trades are up. Crab into the wind and mind the drift on final.',
+  },
+  {
+    name: 'THE LONG LAGOON', weather: 'gusting',
+    briefing: 'A longer run today, and the gusts have opinions. Keep the speed up.',
+  },
+  {
+    name: 'SQUALL LINE', weather: 'storm front',
+    briefing: 'First front of the season. Rain on the glass, rough air in the cells.',
+  },
+  {
+    name: 'NIGHT MAIL', weather: 'storm front',
+    briefing: 'Letters that cannot wait for morning. The strip lights will guide you.',
+  },
+  {
+    name: 'THE NARROW SEA', weather: 'hard gusts',
+    briefing: 'Hard gusts between the islands. Small banks, patient hands.',
+  },
+  {
+    name: 'TYPHOON EDGE', weather: 'storm front',
+    briefing: 'The typhoon brushes the archipelago. Route around the grey on the map.',
+  },
+  {
+    name: 'LAST FUEL', weather: 'storm front',
+    briefing: 'The depot is nearly dry. Every litre counts; glide when you can.',
+  },
+  {
+    name: 'HOME BY DAWN', weather: 'the big blow',
+    briefing: 'The big blow, and the last mail of the season. Bring her home.',
+  },
 ];
 
 export const REFITS = [

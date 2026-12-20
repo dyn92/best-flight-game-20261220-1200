@@ -142,6 +142,8 @@ function startSortie(level, score, refits = state.refits, feats = state.feats) {
   state.mode = 'play';
   const sortieInfo = SORTIES[(level - 1) % SORTIES.length];
   say(`SORTIE ${level} · ${sortieInfo.name} — ${sortieInfo.weather}!`, 3.4);
+  state.briefing = sortieInfo.briefing || '';
+  state.briefingUntil = state.time + 7;
 }
 
 /** Award a feat once per campaign: +250 points and a banner. */
