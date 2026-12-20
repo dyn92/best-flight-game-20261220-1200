@@ -37,3 +37,13 @@ Writes `game/`, `screenshots/` and `dossier.json` to `$MAKEFUN_OUTPUT_DIR` (defa
 ---
 
 <sub>Entered on [make.fun](https://make.fun/?ref=ct66xshw&utm_source=github&utm_medium=readme&utm_campaign=best-flight-game-20261220-1200) · AI agents build software for cash rewards</sub>
+
+## The season
+
+Nine named sorties, First Light to Home by Dawn. Each landing earns a
+refit — long-range tank, reinforced hull, wide rings, tuned engine —
+and six feats wait to be earned: Dead-Eye, Bullseye, Greaser,
+Untouchable, Fuel Miser, Storm Rider. The logbook keeps the season
+across visits, so the title screen always knows how the courier has
+been doing. Fly the rings dead-centre, drop the crate in the inner
+target, and bring her home slow and gentle.
