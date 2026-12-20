@@ -47,3 +47,42 @@ Untouchable, Fuel Miser, Storm Rider. The logbook keeps the season
 across visits, so the title screen always knows how the courier has
 been doing. Fly the rings dead-centre, drop the crate in the inner
 target, and bring her home slow and gentle.
+
+## Flying the weather
+
+From sortie 4 the fronts roll in. A storm cell is a soft grey disc on
+the minimap: inside it the rain slants across the glass, turbulence
+shakes the wing, and lightning splits the dawn with thunder a beat
+behind the flash. The cells drift and breathe, so the rough air is
+never quite where it was last sortie.
+
+- **Route around the grey.** The minimap shows every cell; a small
+  detour beats a minute of shaking on the ring run.
+- **Keep the speed up in gusts.** A slow wing stalls sooner when a
+  downdraught steals its lift. The vertical-speed tape tells the truth.
+- **Read the windsock.** Beside the touchdown zone it streams downwind
+  and droops in calm air — direction, strength and flutter at a glance.
+- **Crab on final.** Point the nose into the crosswind so the ground
+  track stays on the centreline; the wind compass shows the push.
+- **Rain means steam.** The exhaust trail turns white and hangs in a
+  squall, and the endurance chip keeps counting either way.
+
+## Controls
+
+| Keys | Action |
+| --- | --- |
+| ← → / A D | bank and turn |
+| ↑ ↓ / W S | climb and dive |
+| R / F or wheel | throttle |
+| drag mouse | steer |
+| SPACE | drop crate |
+| B | air brake |
+| C | chase / cockpit camera |
+| P | pause |
+| M | mute |
+| H | controls card |
+
+Touch buttons for throttle and drop sit beside the panel on small
+screens, and every gauge the pilot needs — airspeed, altimeter,
+artificial horizon, compass, vertical speed, fuel, hull, throttle —
+is lit on the panel in both cameras.
