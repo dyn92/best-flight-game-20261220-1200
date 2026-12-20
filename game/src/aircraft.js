@@ -1,215 +1,245 @@
-// aircraft.js — drawing the courier plane herself: a cream-and-coral
-// high-wing monoplane seen from the chase camera, banking with the stick,
-// control surfaces deflecting, nav lights blinking, propeller a blur disc.
-// The cockpit view draws her nose and canopy frame instead.
+// Dawn Courier — painting the aeroplane.
 //
-// Everything here is pure presentation: given the flight state, a screen
-// position and a scale, paint the plane. No physics, no input handling —
-// the stick object is only read so the ailerons and elevator can answer
-// the pilot visually.
+// Two views of the same machine: from behind, where the whole cream-
+// and-coral high-wing monoplane is visible banking with the stick, and
+// from the pilot's seat, where only the nose, prop blur and canopy
+// frame remain. Nothing here flies the plane; the painters read the
+// flight state and the stick purely so the control surfaces, lights
+// and propeller can answer what the pilot is doing.
 
-const CREAM = '#f7ead2';
-const CORAL = '#e4572e';
-const TEAL = '#14666e';
-const DARK = '#26313a';
-const SUN = '#ffd166';
+// The courier's livery, named once so both views agree on it.
+const LIVERY = {
+  bodywork: '#f7ead2',
+  accent: '#e4572e',
+  deep: '#14666e',
+  ink: '#26313a',
+  badge: '#ffd166',
+};
 
-// Fill a closed polygon through `points` ([x, y] pairs, plane-local units
-// already scaled by the caller) with a colour or gradient.
-function poly(ctx, points, fill) {
-  ctx.beginPath();
-  points.forEach(([x, y], i) => (i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y)));
-  ctx.closePath();
-  ctx.fillStyle = fill;
-  ctx.fill();
+const FULL_TURN = Math.PI * 2;
+
+// ---- shape vocabulary ---------------------------------------------------
+// Coordinates for the chase view are given in "plane units" — roughly
+// metres, origin at the fuselage centre, nose toward negative y — and
+// scaled to pixels by the caller-supplied factor.
+
+function paintPolygon(pen, corners, paint) {
+  pen.fillStyle = paint;
+  pen.beginPath();
+  pen.moveTo(corners[0][0], corners[0][1]);
+  for (let i = 1; i < corners.length; i++) {
+    pen.lineTo(corners[i][0], corners[i][1]);
+  }
+  pen.closePath();
+  pen.fill();
 }
 
-// plane: flight state; cx, cy: where her centre sits on screen; scale: px.
-export function drawAircraft(ctx, plane, cx, cy, scale, time, stick) {
-  ctx.save();
-  ctx.translate(cx, cy);
-  // The drawing banks almost as far as the plane does; holding back that
-  // last fraction keeps her readable at steep angles.
-  ctx.rotate(plane.bank * 0.92);
-  const s = scale;
-  const gearDown = plane.y < 190 || plane.speed < 46;
+// Scale a list of [x, y] plane-unit points into screen pixels.
+function inPixels(points, factor) {
+  return points.map(([x, y]) => [x * factor, y * factor]);
+}
 
-  // Main wing, behind the fuselage, tips swept slightly back.
-  poly(ctx, [
-    [-2.55 * s, -0.28 * s], [-0.32 * s, -0.52 * s], [0.32 * s, -0.52 * s],
-    [2.55 * s, -0.28 * s], [2.42 * s, 0.02 * s], [0.3 * s, -0.1 * s],
-    [-0.3 * s, -0.1 * s], [-2.42 * s, 0.02 * s],
-  ], CREAM);
-  // Coral wing bands and ailerons that answer the stick: left and right
-  // surfaces deflect in opposite directions, as they should.
-  poly(ctx, [[-2.55 * s, -0.28 * s], [-1.95 * s, -0.34 * s], [-1.9 * s, -0.04 * s], [-2.42 * s, 0.02 * s]], CORAL);
-  poly(ctx, [[2.55 * s, -0.28 * s], [1.95 * s, -0.34 * s], [1.9 * s, -0.04 * s], [2.42 * s, 0.02 * s]], CORAL);
-  const ail = stick.bank * 0.09 * s;
-  poly(ctx, [[-1.85 * s, -0.05 * s], [-0.7 * s, -0.12 * s], [-0.7 * s, 0.02 * s + ail], [-1.85 * s, 0.05 * s + ail]], TEAL);
-  poly(ctx, [[1.85 * s, -0.05 * s], [0.7 * s, -0.12 * s], [0.7 * s, 0.02 * s - ail], [1.85 * s, 0.05 * s - ail]], TEAL);
-  // Wing struts down to the fuselage.
-  ctx.strokeStyle = DARK;
-  ctx.lineWidth = 0.045 * s;
-  ctx.beginPath();
-  ctx.moveTo(-1.25 * s, -0.18 * s); ctx.lineTo(-0.24 * s, 0.34 * s);
-  ctx.moveTo(1.25 * s, -0.18 * s); ctx.lineTo(0.24 * s, 0.34 * s);
-  ctx.stroke();
+function paintOval(pen, cx, cy, rx, ry, paint, tilt = 0) {
+  pen.fillStyle = paint;
+  pen.beginPath();
+  pen.ellipse(cx, cy, rx, ry, tilt, 0, FULL_TURN);
+  pen.fill();
+}
 
-  // Tailplane and elevator, deflecting with pitch input.
-  const elev = stick.pitch * 0.08 * s;
-  poly(ctx, [
-    [-0.95 * s, 0.62 * s], [-0.14 * s, 0.5 * s], [0.14 * s, 0.5 * s],
-    [0.95 * s, 0.62 * s], [0.88 * s, 0.78 * s + elev], [-0.88 * s, 0.78 * s + elev],
-  ], CREAM);
-  poly(ctx, [[-0.95 * s, 0.62 * s], [-0.62 * s, 0.58 * s], [-0.6 * s, 0.76 * s + elev], [-0.88 * s, 0.78 * s + elev]], CORAL);
-  poly(ctx, [[0.95 * s, 0.62 * s], [0.62 * s, 0.58 * s], [0.6 * s, 0.76 * s + elev], [0.88 * s, 0.78 * s + elev]], CORAL);
+// Stroke independent segments given as [[x0, y0, x1, y1], ...] in pixels.
+function paintSegments(pen, segments, paint, thickness) {
+  pen.strokeStyle = paint;
+  pen.lineWidth = thickness;
+  pen.beginPath();
+  for (const [x0, y0, x1, y1] of segments) {
+    pen.moveTo(x0, y0);
+    pen.lineTo(x1, y1);
+  }
+  pen.stroke();
+}
 
-  // Fuselage: a tapered body from tail (near us) to the engine cowling,
-  // shaded across its width so it reads as round rather than flat.
-  const body = ctx.createLinearGradient(-0.42 * s, 0, 0.42 * s, 0);
-  body.addColorStop(0, '#d9c39c');
-  body.addColorStop(0.45, CREAM);
-  body.addColorStop(1, '#cbb086');
-  poly(ctx, [
-    [-0.16 * s, 0.78 * s], [-0.4 * s, 0.05 * s], [-0.34 * s, -0.62 * s],
-    [-0.2 * s, -1.02 * s], [0.2 * s, -1.02 * s], [0.34 * s, -0.62 * s],
-    [0.4 * s, 0.05 * s], [0.16 * s, 0.78 * s],
-  ], body);
-  // Coral cheatline along the body.
-  poly(ctx, [[-0.39 * s, 0.02 * s], [0.39 * s, 0.02 * s], [0.35 * s, 0.2 * s], [-0.35 * s, 0.2 * s]], CORAL);
+// A navigation lamp: bright core inside a soft halo, so it still reads
+// against a bright dawn sky.
+function paintLamp(pen, cx, cy, colour, radius) {
+  pen.save();
+  pen.globalAlpha = 0.28;
+  paintOval(pen, cx, cy, radius * 2.1, radius * 2.1, colour);
+  pen.restore();
+  paintOval(pen, cx, cy, radius, radius, colour);
+}
 
-  // Canopy glass with a dawn glint.
-  const glass = ctx.createLinearGradient(0, -0.85 * s, 0, -0.3 * s);
-  glass.addColorStop(0, '#bfe6ef');
-  glass.addColorStop(0.55, '#3d7f96');
-  glass.addColorStop(1, '#1d4b5c');
-  ctx.beginPath();
-  ctx.ellipse(0, -0.52 * s, 0.27 * s, 0.34 * s, 0, 0, Math.PI * 2);
-  ctx.fillStyle = glass;
-  ctx.fill();
-  ctx.beginPath();
-  ctx.ellipse(-0.1 * s, -0.66 * s, 0.09 * s, 0.16 * s, -0.4, 0, Math.PI * 2);
-  ctx.fillStyle = 'rgba(255,255,255,0.65)';
-  ctx.fill();
+// ---- chase view ---------------------------------------------------------
 
-  // Vertical fin with the courier sun badge and a rudder.
-  poly(ctx, [
-    [-0.07 * s, 0.82 * s], [-0.06 * s, 0.18 * s], [0.1 * s, 0.05 * s],
-    [0.16 * s, 0.5 * s], [0.14 * s, 0.82 * s],
-  ], CORAL);
-  ctx.beginPath();
-  ctx.arc(0.03 * s, 0.34 * s, 0.085 * s, 0, Math.PI * 2);
-  ctx.fillStyle = SUN;
-  ctx.fill();
+/**
+ * Draw the plane centred at (centreX, centreY) with `pixelsPerUnit`
+ * setting her size. `input` is the stick, read only to deflect the
+ * ailerons and elevator.
+ */
+export function drawAircraft(pen, craft, centreX, centreY, pixelsPerUnit, elapsed, input) {
+  const u = pixelsPerUnit;
+  const shape = (points, paint) => paintPolygon(pen, inPixels(points, u), paint);
+  const segments = (list, paint, thickness) =>
+    paintSegments(pen, list.map(([x0, y0, x1, y1]) => [x0 * u, y0 * u, x1 * u, y1 * u]), paint, thickness);
 
-  // Engine cowling and the blurred propeller disc ahead of her. The disc
-  // brightens with throttle, and a single darker blade line sweeps across
-  // it so the spin stays visible at low power.
-  ctx.beginPath();
-  ctx.ellipse(0, -1.04 * s, 0.24 * s, 0.13 * s, 0, 0, Math.PI * 2);
-  ctx.fillStyle = TEAL;
-  ctx.fill();
-  ctx.save();
-  ctx.globalAlpha = 0.16 + plane.throttle * 0.14;
-  ctx.beginPath();
-  ctx.ellipse(0, -1.12 * s, 0.78 * s, 0.2 * s, 0, 0, Math.PI * 2);
-  ctx.fillStyle = '#e8f2f4';
-  ctx.fill();
-  ctx.restore();
-  const blade = Math.sin(plane.propAngle) * 0.72 * s;
-  ctx.strokeStyle = 'rgba(38,49,58,0.55)';
-  ctx.lineWidth = 0.05 * s;
-  ctx.beginPath();
-  ctx.moveTo(-blade, -1.12 * s);
-  ctx.lineTo(blade, -1.12 * s);
-  ctx.stroke();
+  pen.save();
+  pen.translate(centreX, centreY);
+  // She banks with the flight model, held back a fraction so the
+  // silhouette stays readable at steep angles.
+  pen.rotate(craft.bank * 0.92);
 
-  // Landing gear when slow or low: legs and spatted wheels. It tucks away
-  // in cruise so the silhouette stays clean.
-  if (gearDown) {
-    ctx.strokeStyle = DARK;
-    ctx.lineWidth = 0.05 * s;
-    ctx.beginPath();
-    ctx.moveTo(-0.3 * s, 0.3 * s); ctx.lineTo(-0.52 * s, 0.72 * s);
-    ctx.moveTo(0.3 * s, 0.3 * s); ctx.lineTo(0.52 * s, 0.72 * s);
-    ctx.stroke();
+  // Main wing first — everything else overlaps it. Tips sweep back.
+  shape([
+    [-2.55, -0.28], [-0.32, -0.52], [0.32, -0.52], [2.55, -0.28],
+    [2.42, 0.02], [0.3, -0.1], [-0.3, -0.1], [-2.42, 0.02],
+  ], LIVERY.bodywork);
+
+  // Coral tip bands, mirrored.
+  for (const side of [-1, 1]) {
+    shape([
+      [side * 2.55, -0.28], [side * 1.95, -0.34],
+      [side * 1.9, -0.04], [side * 2.42, 0.02],
+    ], LIVERY.accent);
+  }
+
+  // Ailerons deflect against each other, as the real surfaces do.
+  const aileronThrow = input.bank * 0.09;
+  shape([[-1.85, -0.05], [-0.7, -0.12], [-0.7, 0.02 + aileronThrow], [-1.85, 0.05 + aileronThrow]], LIVERY.deep);
+  shape([[1.85, -0.05], [0.7, -0.12], [0.7, 0.02 - aileronThrow], [1.85, 0.05 - aileronThrow]], LIVERY.deep);
+
+  // Struts from wing down to fuselage.
+  segments([
+    [-1.25, -0.18, -0.24, 0.34],
+    [1.25, -0.18, 0.24, 0.34],
+  ], LIVERY.ink, 0.045 * u);
+
+  // Tailplane, its trailing edge hinged by the elevator input.
+  const elevatorThrow = input.pitch * 0.08;
+  shape([
+    [-0.95, 0.62], [-0.14, 0.5], [0.14, 0.5], [0.95, 0.62],
+    [0.88, 0.78 + elevatorThrow], [-0.88, 0.78 + elevatorThrow],
+  ], LIVERY.bodywork);
+  for (const side of [-1, 1]) {
+    shape([
+      [side * 0.95, 0.62], [side * 0.62, 0.58],
+      [side * 0.6, 0.76 + elevatorThrow], [side * 0.88, 0.78 + elevatorThrow],
+    ], LIVERY.accent);
+  }
+
+  // Fuselage, shaded across its width so it reads as a rounded body
+  // rather than a flat cut-out.
+  const fuselageShade = pen.createLinearGradient(-0.42 * u, 0, 0.42 * u, 0);
+  fuselageShade.addColorStop(0, '#d9c39c');
+  fuselageShade.addColorStop(0.45, LIVERY.bodywork);
+  fuselageShade.addColorStop(1, '#cbb086');
+  shape([
+    [-0.16, 0.78], [-0.4, 0.05], [-0.34, -0.62], [-0.2, -1.02],
+    [0.2, -1.02], [0.34, -0.62], [0.4, 0.05], [0.16, 0.78],
+  ], fuselageShade);
+
+  // Coral cheatline around the cabin.
+  shape([[-0.39, 0.02], [0.39, 0.02], [0.35, 0.2], [-0.35, 0.2]], LIVERY.accent);
+
+  // Canopy glass, darker toward the sill, with a dawn glint.
+  const glassShade = pen.createLinearGradient(0, -0.85 * u, 0, -0.3 * u);
+  glassShade.addColorStop(0, '#bfe6ef');
+  glassShade.addColorStop(0.55, '#3d7f96');
+  glassShade.addColorStop(1, '#1d4b5c');
+  paintOval(pen, 0, -0.52 * u, 0.27 * u, 0.34 * u, glassShade);
+  paintOval(pen, -0.1 * u, -0.66 * u, 0.09 * u, 0.16 * u, 'rgba(255,255,255,0.65)', -0.4);
+
+  // Fin and rudder, carrying the courier's sun badge.
+  shape([
+    [-0.07, 0.82], [-0.06, 0.18], [0.1, 0.05], [0.16, 0.5], [0.14, 0.82],
+  ], LIVERY.accent);
+  paintOval(pen, 0.03 * u, 0.34 * u, 0.085 * u, 0.085 * u, LIVERY.badge);
+
+  // Cowling, then the propeller as a translucent disc that brightens
+  // with throttle. One darker blade line sweeps across it so the spin
+  // is still visible at low power.
+  paintOval(pen, 0, -1.04 * u, 0.24 * u, 0.13 * u, LIVERY.deep);
+  pen.save();
+  pen.globalAlpha = 0.16 + craft.throttle * 0.14;
+  paintOval(pen, 0, -1.12 * u, 0.78 * u, 0.2 * u, '#e8f2f4');
+  pen.restore();
+  const bladeReach = Math.sin(craft.propAngle) * 0.72;
+  segments([[-bladeReach, -1.12, bladeReach, -1.12]], 'rgba(38,49,58,0.55)', 0.05 * u);
+
+  // Gear comes down when she is slow or low and tucks away in cruise.
+  if (craft.y < 190 || craft.speed < 46) {
+    segments([
+      [-0.3, 0.3, -0.52, 0.72],
+      [0.3, 0.3, 0.52, 0.72],
+    ], LIVERY.ink, 0.05 * u);
     for (const side of [-1, 1]) {
-      ctx.beginPath();
-      ctx.ellipse(side * 0.54 * s, 0.8 * s, 0.11 * s, 0.17 * s, 0, 0, Math.PI * 2);
-      ctx.fillStyle = DARK;
-      ctx.fill();
-      ctx.beginPath();
-      ctx.ellipse(side * 0.54 * s, 0.76 * s, 0.07 * s, 0.1 * s, 0, 0, Math.PI * 2);
-      ctx.fillStyle = CORAL;
-      ctx.fill();
+      paintOval(pen, side * 0.54 * u, 0.8 * u, 0.11 * u, 0.17 * u, LIVERY.ink);
+      paintOval(pen, side * 0.54 * u, 0.76 * u, 0.07 * u, 0.1 * u, LIVERY.accent);
     }
   }
 
-  // Navigation lights: red port, green starboard, white strobe on the
-  // tail. Each lamp gets a soft halo so it still reads at dawn distance.
-  const blink = Math.sin(time * 5.2) > 0.55;
-  const light = (x, y, colour, r) => {
-    ctx.save();
-    ctx.globalAlpha = 0.28;
-    ctx.beginPath();
-    ctx.arc(x, y, r * 2.1, 0, Math.PI * 2);
-    ctx.fillStyle = colour;
-    ctx.fill();
-    ctx.restore();
-    ctx.beginPath();
-    ctx.arc(x, y, r, 0, Math.PI * 2);
-    ctx.fillStyle = colour;
-    ctx.fill();
-  };
-  light(-2.52 * s, -0.14 * s, '#ff4b3e', 0.055 * s);
-  light(2.52 * s, -0.14 * s, '#37e08b', 0.055 * s);
-  if (blink) light(0, 0.84 * s, '#ffffff', 0.06 * s);
-  ctx.restore();
+  // Red to port, green to starboard, white strobe on the tail.
+  paintLamp(pen, -2.52 * u, -0.14 * u, '#ff4b3e', 0.055 * u);
+  paintLamp(pen, 2.52 * u, -0.14 * u, '#37e08b', 0.055 * u);
+  if (Math.sin(elapsed * 5.2) > 0.55) {
+    paintLamp(pen, 0, 0.84 * u, '#ffffff', 0.06 * u);
+  }
+
+  pen.restore();
 }
 
-// Cockpit view: canopy frame, nose and prop blur. The instrument panel is
-// drawn by hud.js, larger in this view.
-export function drawCockpitFrame(ctx, plane, w, h) {
-  ctx.save();
-  ctx.translate(w / 2, h / 2);
-  // The nose rolls with the plane, but only part-way: the pilot's head
+// ---- cockpit view -------------------------------------------------------
+
+/**
+ * From the pilot's seat: nose and prop blur low in the frame, canopy
+ * pillars fixed to the screen, and the aiming reticle. The instrument
+ * panel itself belongs to the HUD.
+ */
+export function drawCockpitFrame(pen, craft, viewWidth, viewHeight) {
+  const w = viewWidth;
+  const h = viewHeight;
+
+  pen.save();
+  pen.translate(w / 2, h / 2);
+  // The nose rolls only part-way with the plane — the pilot's head
   // compensates, and a full roll here would be seasick-making.
-  ctx.rotate(plane.bank * 0.35);
-  // Nose and cowling low in the frame.
-  const nose = ctx.createLinearGradient(0, h * 0.08, 0, h * 0.42);
-  nose.addColorStop(0, TEAL);
-  nose.addColorStop(1, '#0d454e');
-  poly(ctx, [
+  pen.rotate(craft.bank * 0.35);
+
+  const noseShade = pen.createLinearGradient(0, h * 0.08, 0, h * 0.42);
+  noseShade.addColorStop(0, LIVERY.deep);
+  noseShade.addColorStop(1, '#0d454e');
+  paintPolygon(pen, [
     [-w * 0.062, h * 0.42], [-w * 0.04, h * 0.19], [0, h * 0.155],
     [w * 0.04, h * 0.19], [w * 0.062, h * 0.42],
-  ], nose);
-  poly(ctx, [[-w * 0.052, h * 0.32], [w * 0.052, h * 0.32], [w * 0.058, h * 0.375], [-w * 0.058, h * 0.375]], CORAL);
-  // Propeller blur arc, brightening with throttle like the chase view.
-  ctx.save();
-  ctx.globalAlpha = 0.13 + plane.throttle * 0.12;
-  ctx.beginPath();
-  ctx.ellipse(0, h * 0.12, w * 0.17, h * 0.045, 0, 0, Math.PI * 2);
-  ctx.fillStyle = '#eef6f8';
-  ctx.fill();
-  ctx.restore();
-  ctx.restore();
+  ], noseShade);
+  paintPolygon(pen, [
+    [-w * 0.052, h * 0.32], [w * 0.052, h * 0.32],
+    [w * 0.058, h * 0.375], [-w * 0.058, h * 0.375],
+  ], LIVERY.accent);
 
-  // Canopy pillars and header, fixed to the screen.
-  ctx.fillStyle = 'rgba(24,34,42,0.92)';
-  poly(ctx, [[0, 0], [w * 0.045, 0], [w * 0.11, h], [0, h]], 'rgba(24,34,42,0.88)');
-  poly(ctx, [[w, 0], [w * 0.955, 0], [w * 0.89, h], [w, h]], 'rgba(24,34,42,0.88)');
-  ctx.fillRect(0, 0, w, h * 0.035);
-  // Centre reticle the pilot aims the crate with: ring, ticks, and a
-  // small centre dot for the exact aim point.
-  ctx.strokeStyle = 'rgba(255,209,102,0.9)';
-  ctx.lineWidth = 2;
-  ctx.beginPath();
-  ctx.arc(w / 2, h / 2, 16, 0, Math.PI * 2);
-  ctx.moveTo(w / 2 - 30, h / 2); ctx.lineTo(w / 2 - 20, h / 2);
-  ctx.moveTo(w / 2 + 20, h / 2); ctx.lineTo(w / 2 + 30, h / 2);
-  ctx.stroke();
-  ctx.beginPath();
-  ctx.arc(w / 2, h / 2, 2.2, 0, Math.PI * 2);
-  ctx.fillStyle = 'rgba(255,209,102,0.9)';
-  ctx.fill();
+  // Prop blur ahead of the cowling, brightening with throttle.
+  pen.save();
+  pen.globalAlpha = 0.13 + craft.throttle * 0.12;
+  paintOval(pen, 0, h * 0.12, w * 0.17, h * 0.045, '#eef6f8');
+  pen.restore();
+  pen.restore();
+
+  // Canopy pillars and header, fixed to the screen while the world
+  // rolls behind them.
+  const framePaint = 'rgba(24,34,42,0.88)';
+  paintPolygon(pen, [[0, 0], [w * 0.045, 0], [w * 0.11, h], [0, h]], framePaint);
+  paintPolygon(pen, [[w, 0], [w * 0.955, 0], [w * 0.89, h], [w, h]], framePaint);
+  pen.fillStyle = framePaint;
+  pen.fillRect(0, 0, w, h * 0.035);
+
+  // Reticle the pilot aims the crate drop with: ring, side ticks and a
+  // centre dot marking the exact aim point.
+  pen.strokeStyle = 'rgba(255,209,102,0.9)';
+  pen.lineWidth = 2;
+  pen.beginPath();
+  pen.arc(w / 2, h / 2, 16, 0, FULL_TURN);
+  pen.moveTo(w / 2 - 30, h / 2);
+  pen.lineTo(w / 2 - 20, h / 2);
+  pen.moveTo(w / 2 + 20, h / 2);
+  pen.lineTo(w / 2 + 30, h / 2);
+  pen.stroke();
+  paintOval(pen, w / 2, h / 2, 2.2, 2.2, 'rgba(255,209,102,0.9)');
 }

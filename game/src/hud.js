@@ -1,1050 +1,1139 @@
-// hud.js — instruments and overlays for Dawn Courier.
+// Dawn Courier — everything painted over the 3D scene.
 //
-// Everything the pilot reads at a glance lives here:
-//   * the lit gauge panel (airspeed, altimeter, artificial horizon,
-//     compass, vertical speed) with fuel / hull / throttle bars,
-//   * the ALT · SPD · HDG chips and the score card along the top,
-//   * the mission card, objective arrow and landing guidance,
-//   * flashing warnings and centre-screen messages,
-//   * the title, pause and debrief screens.
+// This module is read-only with respect to the game: it looks at the
+// current snapshot and paints. Nothing here advances the simulation.
 //
-// Pure drawing code: this module reads game state, never mutates it.
-// Exports (unchanged API): formatTime, drawHud, drawTitle, drawDebrief,
-// drawPause.
+// What lives in the file, roughly in paint order for a live flight:
+//   1. a row of numeric readouts and the score / job cards up top,
+//   2. a brass-rimmed dial cluster along the bottom edge, with three
+//      slim level bars standing next to it,
+//   3. small side instruments — wind rose, climb tape, chart, range
+//      card, sky-and-fuel notes — tucked into the corners,
+//   4. transient material: dispatcher note, feat banner, flashing
+//      alerts, and the message the main loop asks us to flash,
+//   5. the full-screen cards: title, pause, help, and the debrief.
+//
+// The public surface is deliberately tiny and stable:
+// formatTime, drawHud, drawTitle, drawDebrief, drawPause, drawHelp.
 
 import { FEATS, KEYS_HELP, MISSIONS, SORTIES, WORLD, clamp, feet, headingDeg, knots, wrapAngle } from './config.js';
 import { currentMission, objective } from './missions.js';
 import { ISLANDS } from './world.js';
 
-// Shared palette: warm instrument ink on dark brass-trimmed panels.
-const INK = '#fff7dd';
-const AMBER = '#ffd166';
-const PANEL = 'rgba(18,28,36,0.88)';
-const GOOD = '#37e08b';
-const ALERT = '#ff8a70';
+// One place for the colours that recur across cards and dials, so a
+// palette tweak never means hunting through paint routines.
+const THEME = {
+  parchment: '#fff7dd',
+  brass: '#ffd166',
+  cardFace: 'rgba(18,28,36,0.88)',
+  healthy: '#37e08b',
+  danger: '#ff8a70',
+};
 
-/** Begin a rounded-rectangle path (caller fills / strokes it). */
-function rounded(ctx, x, y, w, h, r) {
-  ctx.beginPath();
-  ctx.roundRect(x, y, w, h, r);
+const TAU = Math.PI * 2;
+
+/** Clock text for elapsed seconds: minutes, colon, padded seconds. */
+export function formatTime(totalSeconds) {
+  const wholeMinutes = Math.floor(totalSeconds / 60);
+  const leftoverSeconds = Math.floor(totalSeconds % 60);
+  return `${wholeMinutes}:${String(leftoverSeconds).padStart(2, '0')}`;
 }
 
-/** One labelled readout chip in the top row (ALTITUDE / SPEED / HEADING). */
-function chip(ctx, x, y, label, value, warn = false) {
-  rounded(ctx, x, y, 128, 54, 10);
-  ctx.fillStyle = warn ? 'rgba(140,35,24,0.92)' : PANEL;
-  ctx.fill();
-  ctx.strokeStyle = warn ? ALERT : 'rgba(255,209,102,0.55)';
-  ctx.lineWidth = 1.5;
-  ctx.stroke();
-  // Faint top highlight so the chip reads as a lit glass plate.
-  ctx.fillStyle = 'rgba(255,247,221,0.07)';
-  ctx.fillRect(x + 8, y + 3, 112, 3);
-  ctx.fillStyle = AMBER;
-  ctx.font = 'bold 12px system-ui, sans-serif';
-  ctx.textAlign = 'left';
-  ctx.textBaseline = 'alphabetic';
-  ctx.fillText(label, x + 12, y + 20);
-  ctx.fillStyle = INK;
-  ctx.font = 'bold 25px ui-monospace, Menlo, monospace';
-  ctx.fillText(value, x + 12, y + 47);
-}
+// ---------------------------------------------------------------------
+// Small paint primitives shared by every card and dial below.
+// ---------------------------------------------------------------------
+
+/** Trace a rounded rectangle path; painting it is the caller's job. */
+const traceRoundedBox = (pen, left, top, width, height, corner) => {
+  pen.beginPath();
+  pen.roundRect(left, top, width, height, corner);
+};
 
 /**
- * Draw one round instrument: brass bezel, clipped face (painted by
- * `drawFace(cx, cy, innerR)`), and the caption underneath.
+ * Fill a rounded box and, when a rim colour is supplied, stroke it too.
+ * Omitting the rim width intentionally leaves whatever width the canvas
+ * already carries, matching a few cards that rely on that inheritance.
  */
-function gauge(ctx, cx, cy, r, label, drawFace) {
-  ctx.beginPath();
-  ctx.arc(cx, cy, r, 0, Math.PI * 2);
-  ctx.fillStyle = '#101a22';
-  ctx.fill();
-  ctx.strokeStyle = '#c9a86a';
-  ctx.lineWidth = 3;
-  ctx.stroke();
-  ctx.beginPath();
-  ctx.arc(cx, cy, r - 5, 0, Math.PI * 2);
-  ctx.strokeStyle = 'rgba(255,209,102,0.35)';
-  ctx.lineWidth = 1;
-  ctx.stroke();
-  ctx.save();
-  ctx.beginPath();
-  ctx.arc(cx, cy, r - 4, 0, Math.PI * 2);
-  ctx.clip();
-  drawFace(cx, cy, r - 4);
-  ctx.restore();
-  ctx.fillStyle = AMBER;
-  ctx.font = `bold ${Math.max(9, r * 0.24)}px system-ui, sans-serif`;
-  ctx.textAlign = 'center';
-  ctx.fillText(label, cx, cy + r + 15);
-}
-
-/** A gauge needle pointing along `angle`, with a pale hub cap. */
-function needle(ctx, cx, cy, r, angle, colour = AMBER) {
-  ctx.save();
-  ctx.translate(cx, cy);
-  ctx.rotate(angle);
-  ctx.beginPath();
-  ctx.moveTo(-r * 0.16, 0);
-  ctx.lineTo(r * 0.82, 0);
-  ctx.strokeStyle = colour;
-  ctx.lineWidth = Math.max(2, r * 0.07);
-  ctx.stroke();
-  ctx.restore();
-  ctx.beginPath();
-  ctx.arc(cx, cy, r * 0.1, 0, Math.PI * 2);
-  ctx.fillStyle = '#e8e2d2';
-  ctx.fill();
-}
-
-/** Evenly spaced tick marks; every fifth tick is longer and bolder. */
-function ticks(ctx, cx, cy, r, count, from, to, colour = '#cfe3ea') {
-  ctx.strokeStyle = colour;
-  for (let i = 0; i < count; i++) {
-    const a = from + ((to - from) * i) / (count - 1);
-    const inner = i % 5 === 0 ? r * 0.76 : r * 0.86;
-    ctx.lineWidth = i % 5 === 0 ? 2.4 : 1.2;
-    ctx.beginPath();
-    ctx.moveTo(cx + Math.cos(a) * inner, cy + Math.sin(a) * inner);
-    ctx.lineTo(cx + Math.cos(a) * r * 0.95, cy + Math.sin(a) * r * 0.95);
-    ctx.stroke();
+const paintRoundedBox = (pen, box, faceStyle, rimStyle, rimWidth) => {
+  traceRoundedBox(pen, box.left, box.top, box.width, box.height, box.corner);
+  pen.fillStyle = faceStyle;
+  pen.fill();
+  if (rimStyle !== undefined) {
+    pen.strokeStyle = rimStyle;
+    if (rimWidth !== undefined) pen.lineWidth = rimWidth;
+    pen.stroke();
   }
-}
+};
+
+/** Set typeface, colour and alignment in one breath, then write. */
+const writeLine = (pen, copy, atX, atY, typeface, colour, alignment) => {
+  pen.font = typeface;
+  pen.fillStyle = colour;
+  pen.textAlign = alignment;
+  pen.fillText(copy, atX, atY);
+};
+
+/** Measure copy under a given typeface without disturbing alignment. */
+const measureCopy = (pen, copy, typeface) => {
+  pen.font = typeface;
+  return pen.measureText(copy).width;
+};
+
+/** A filled disc, optionally rimmed. */
+const paintDisc = (pen, centreX, centreY, radius, faceStyle, rimStyle, rimWidth) => {
+  pen.beginPath();
+  pen.arc(centreX, centreY, radius, 0, TAU);
+  pen.fillStyle = faceStyle;
+  pen.fill();
+  if (rimStyle !== undefined) {
+    pen.strokeStyle = rimStyle;
+    if (rimWidth !== undefined) pen.lineWidth = rimWidth;
+    pen.stroke();
+  }
+};
+
+// ---------------------------------------------------------------------
+// Dial furniture: bezel, pointer, tick ring.
+// ---------------------------------------------------------------------
 
 /**
- * The bottom instrument panel: five gauges in a row, flanked by the
- * vertical fuel / hull / throttle bars. Slightly larger in cockpit view.
+ * Paint one circular instrument. The caller supplies a callback that
+ * decorates the face; it runs inside a circular clip so artwork can
+ * never spill past the bezel. The caption sits below the rim.
  */
-function drawPanel(ctx, state, w, h) {
-  const plane = state.plane;
-  const cockpit = state.camera === 'cockpit';
-  const panelW = Math.min(w * 0.62, cockpit ? 720 : 640);
-  const panelH = cockpit ? 148 : 128;
-  const x = (w - panelW) / 2;
-  const y = h - panelH - 12;
-  rounded(ctx, x, y, panelW, panelH, 18);
-  const grad = ctx.createLinearGradient(0, y, 0, y + panelH);
-  grad.addColorStop(0, 'rgba(38,52,64,0.94)');
-  grad.addColorStop(1, 'rgba(14,22,30,0.96)');
-  ctx.fillStyle = grad;
-  ctx.fill();
-  ctx.strokeStyle = 'rgba(201,168,106,0.8)';
-  ctx.lineWidth = 2;
-  ctx.stroke();
-  // Corner rivets, for that riveted-aluminium feel.
-  ctx.fillStyle = '#c9a86a';
-  for (const [rx, ry] of [[x + 14, y + 14], [x + panelW - 14, y + 14], [x + 14, y + panelH - 14], [x + panelW - 14, y + panelH - 14]]) {
-    ctx.beginPath();
-    ctx.arc(rx, ry, 3, 0, Math.PI * 2);
-    ctx.fill();
+const paintDial = (pen, centreX, centreY, radius, caption, decorateFace) => {
+  paintDisc(pen, centreX, centreY, radius, '#101a22', '#c9a86a', 3);
+  pen.beginPath();
+  pen.arc(centreX, centreY, radius - 5, 0, TAU);
+  pen.strokeStyle = 'rgba(255,209,102,0.35)';
+  pen.lineWidth = 1;
+  pen.stroke();
+
+  pen.save();
+  pen.beginPath();
+  pen.arc(centreX, centreY, radius - 4, 0, TAU);
+  pen.clip();
+  decorateFace(centreX, centreY, radius - 4);
+  pen.restore();
+
+  writeLine(
+    pen, caption, centreX, centreY + radius + 15,
+    `bold ${Math.max(9, radius * 0.24)}px system-ui, sans-serif`,
+    THEME.brass, 'center',
+  );
+};
+
+/** Pointer for a dial: a tapered-feeling line plus a pale hub. */
+const paintPointer = (pen, centreX, centreY, reach, bearing, colour = THEME.brass) => {
+  pen.save();
+  pen.translate(centreX, centreY);
+  pen.rotate(bearing);
+  pen.beginPath();
+  pen.moveTo(-reach * 0.16, 0);
+  pen.lineTo(reach * 0.82, 0);
+  pen.strokeStyle = colour;
+  pen.lineWidth = Math.max(2, reach * 0.07);
+  pen.stroke();
+  pen.restore();
+  paintDisc(pen, centreX, centreY, reach * 0.1, '#e8e2d2');
+};
+
+/**
+ * Ring of tick marks between two bearings. Every fifth mark reaches
+ * further inward and is drawn heavier, the usual instrument shorthand
+ * for "this one counts".
+ */
+const paintTickRing = (pen, centreX, centreY, radius, markCount, startBearing, endBearing, colour = '#cfe3ea') => {
+  pen.strokeStyle = colour;
+  for (let mark = 0; mark < markCount; mark++) {
+    const bearing = startBearing + ((endBearing - startBearing) * mark) / (markCount - 1);
+    const major = mark % 5 === 0;
+    const innerReach = major ? radius * 0.76 : radius * 0.86;
+    pen.lineWidth = major ? 2.4 : 1.2;
+    pen.beginPath();
+    pen.moveTo(centreX + Math.cos(bearing) * innerReach, centreY + Math.sin(bearing) * innerReach);
+    pen.lineTo(centreX + Math.cos(bearing) * radius * 0.95, centreY + Math.sin(bearing) * radius * 0.95);
+    pen.stroke();
   }
+};
 
-  const cy = y + panelH / 2 - 8;
-  const r = panelH * 0.36;
-  const slots = [0.13, 0.315, 0.5, 0.685, 0.87].map((t) => x + panelW * t);
+// ---------------------------------------------------------------------
+// Faces for the five dials in the bottom cluster. Each receives the
+// clipped face geometry plus the aircraft snapshot it should depict.
+// ---------------------------------------------------------------------
 
-  // Airspeed: red stall band, green cruise arc, yellow caution arc.
-  gauge(ctx, slots[0], cy, r, 'AIRSPEED KT', (cx, cyy, rr) => {
-    const arc = (fromKt, toKt, colour) => {
-      ctx.beginPath();
-      ctx.arc(cx, cyy, rr * 0.88, Math.PI * 0.75 + (fromKt / 220) * Math.PI * 1.5,
-        Math.PI * 0.75 + (toKt / 220) * Math.PI * 1.5);
-      ctx.strokeStyle = colour;
-      ctx.lineWidth = rr * 0.13;
-      ctx.stroke();
-    };
-    arc(0, 52, '#c0392b');
-    arc(52, 150, GOOD);
-    arc(150, 205, AMBER);
-    ticks(ctx, cx, cyy, rr, 23, Math.PI * 0.75, Math.PI * 2.25);
-    needle(ctx, cx, cyy, rr, Math.PI * 0.75 + (clamp(knots(plane.speed), 0, 220) / 220) * Math.PI * 1.5);
-  });
-
-  // Altimeter: long needle = hundreds of feet, short needle = thousands,
-  // digital readout underneath so the exact figure is never in doubt.
-  gauge(ctx, slots[1], cy, r, 'ALTITUDE FT', (cx, cyy, rr) => {
-    ticks(ctx, cx, cyy, rr, 50, -Math.PI / 2, Math.PI * 1.5);
-    const altFt = feet(Math.max(0, plane.y));
-    needle(ctx, cx, cyy, rr, -Math.PI / 2 + ((altFt % 1000) / 1000) * Math.PI * 2);
-    needle(ctx, cx, cyy, rr * 0.62, -Math.PI / 2 + ((altFt % 10000) / 10000) * Math.PI * 2, INK);
-    ctx.fillStyle = INK;
-    ctx.font = `bold ${rr * 0.34}px ui-monospace, monospace`;
-    ctx.textAlign = 'center';
-    ctx.fillText(String(altFt), cx, cyy + rr * 0.62);
-  });
-
-  // Artificial horizon: sky/ground card rolls and pitches behind a fixed
-  // amber aeroplane symbol.
-  gauge(ctx, slots[2], cy, r, 'HORIZON', (cx, cyy, rr) => {
-    ctx.save();
-    ctx.translate(cx, cyy);
-    ctx.rotate(-plane.bank);
-    const pitchPx = plane.pitch * rr * 1.5;
-    ctx.fillStyle = '#4a90c2';
-    ctx.fillRect(-rr * 1.4, -rr * 1.4 + pitchPx, rr * 2.8, rr * 1.4);
-    ctx.fillStyle = '#8a5a33';
-    ctx.fillRect(-rr * 1.4, pitchPx, rr * 2.8, rr * 1.4);
-    ctx.strokeStyle = INK;
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.moveTo(-rr, pitchPx);
-    ctx.lineTo(rr, pitchPx);
-    ctx.stroke();
-    ctx.restore();
-    ctx.strokeStyle = AMBER;
-    ctx.lineWidth = 3.4;
-    ctx.beginPath();
-    ctx.moveTo(cx - rr * 0.62, cyy);
-    ctx.lineTo(cx - rr * 0.2, cyy);
-    ctx.lineTo(cx, cyy + rr * 0.14);
-    ctx.lineTo(cx + rr * 0.2, cyy);
-    ctx.lineTo(cx + rr * 0.62, cyy);
-    ctx.stroke();
-  });
-
-  // Compass card rotates under a fixed lubber mark; heading in degrees
-  // is printed in the middle.
-  gauge(ctx, slots[3], cy, r, 'HEADING', (cx, cyy, rr) => {
-    ctx.save();
-    ctx.translate(cx, cyy);
-    ctx.rotate(-plane.heading);
-    ctx.fillStyle = INK;
-    ctx.font = `bold ${rr * 0.42}px system-ui, sans-serif`;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    for (const [label, a] of [['N', 0], ['E', Math.PI / 2], ['S', Math.PI], ['W', -Math.PI / 2]]) {
-      ctx.save();
-      ctx.rotate(a);
-      ctx.fillStyle = label === 'N' ? ALERT : INK;
-      ctx.fillText(label, 0, -rr * 0.68);
-      ctx.restore();
-    }
-    ticks(ctx, 0, 0, rr, 36, 0, Math.PI * 2);
-    ctx.restore();
-    ctx.beginPath();
-    ctx.moveTo(cx, cyy - rr * 0.98);
-    ctx.lineTo(cx - rr * 0.14, cyy - rr * 0.72);
-    ctx.lineTo(cx + rr * 0.14, cyy - rr * 0.72);
-    ctx.closePath();
-    ctx.fillStyle = AMBER;
-    ctx.fill();
-    ctx.fillStyle = INK;
-    ctx.font = `bold ${rr * 0.36}px ui-monospace, monospace`;
-    ctx.textAlign = 'center';
-    ctx.fillText(`${String(headingDeg(plane.heading)).padStart(3, '0')}°`, cx, cyy + rr * 0.3);
-  });
-
-  // Vertical speed in feet per minute; needle turns alert-red in a
-  // dangerously fast descent.
-  gauge(ctx, slots[4], cy, r, 'VERT SPEED', (cx, cyy, rr) => {
-    ticks(ctx, cx, cyy, rr, 21, Math.PI * 0.75, Math.PI * 2.25);
-    const fpm = clamp(plane.vy * 197, -2000, 2000);
-    needle(ctx, cx, cyy, rr, Math.PI * 1.5 + (fpm / 2000) * Math.PI * 0.75,
-      plane.vy < -9 ? ALERT : AMBER);
-  });
-
-  // Fuel, hull and throttle bars flanking the panel.
-  const bar = (bx, label, value, colour) => {
-    const bh = panelH - 34;
-    const by = y + 12;
-    rounded(ctx, bx, by, 26, bh, 7);
-    ctx.fillStyle = 'rgba(10,18,24,0.9)';
-    ctx.fill();
-    ctx.strokeStyle = 'rgba(201,168,106,0.7)';
-    ctx.lineWidth = 1.5;
-    ctx.stroke();
-    const fillH = (bh - 6) * clamp(value, 0, 1);
-    rounded(ctx, bx + 3, by + bh - 3 - fillH, 20, fillH, 5);
-    ctx.fillStyle = colour;
-    ctx.fill();
-    ctx.fillStyle = AMBER;
-    ctx.font = 'bold 10px system-ui, sans-serif';
-    ctx.textAlign = 'center';
-    ctx.fillText(label, bx + 13, by + bh + 14);
+const decorateAirspeedFace = (pen, craft) => (centreX, centreY, faceRadius) => {
+  // Coloured speed bands: stall, comfortable cruise, then caution.
+  const paintBand = (fromKnots, toKnots, colour) => {
+    pen.beginPath();
+    pen.arc(
+      centreX, centreY, faceRadius * 0.88,
+      Math.PI * 0.75 + (fromKnots / 220) * Math.PI * 1.5,
+      Math.PI * 0.75 + (toKnots / 220) * Math.PI * 1.5,
+    );
+    pen.strokeStyle = colour;
+    pen.lineWidth = faceRadius * 0.13;
+    pen.stroke();
   };
-  bar(x - 40, 'FUEL', plane.fuel / (state.fuelCap || 100), plane.fuel < 22 ? '#ff5040' : '#ff9d2e');
-  bar(x + panelW + 14, 'HULL', plane.hull / (state.hullCap || 100), plane.hull < 30 ? '#ff5040' : GOOD);
-  bar(x + panelW + 48, 'THR', plane.throttle, AMBER);
-}
+  paintBand(0, 52, '#c0392b');
+  paintBand(52, 150, THEME.healthy);
+  paintBand(150, 205, THEME.brass);
+  paintTickRing(pen, centreX, centreY, faceRadius, 23, Math.PI * 0.75, Math.PI * 2.25);
+  const shownKnots = clamp(knots(craft.speed), 0, 220);
+  paintPointer(pen, centreX, centreY, faceRadius, Math.PI * 0.75 + (shownKnots / 220) * Math.PI * 1.5);
+};
+
+const decorateAltimeterFace = (pen, craft) => (centreX, centreY, faceRadius) => {
+  paintTickRing(pen, centreX, centreY, faceRadius, 50, -Math.PI / 2, Math.PI * 1.5);
+  const altitudeFeet = feet(Math.max(0, craft.y));
+  // Long pointer sweeps once per thousand feet, short one per ten
+  // thousand; the digits underneath remove any guesswork.
+  paintPointer(pen, centreX, centreY, faceRadius, -Math.PI / 2 + ((altitudeFeet % 1000) / 1000) * TAU);
+  paintPointer(
+    pen, centreX, centreY, faceRadius * 0.62,
+    -Math.PI / 2 + ((altitudeFeet % 10000) / 10000) * TAU, THEME.parchment,
+  );
+  writeLine(
+    pen, String(altitudeFeet), centreX, centreY + faceRadius * 0.62,
+    `bold ${faceRadius * 0.34}px ui-monospace, monospace`, THEME.parchment, 'center',
+  );
+};
+
+const decorateHorizonFace = (pen, craft) => (centreX, centreY, faceRadius) => {
+  pen.save();
+  pen.translate(centreX, centreY);
+  pen.rotate(-craft.bank);
+  const pitchOffset = craft.pitch * faceRadius * 1.5;
+  pen.fillStyle = '#4a90c2';
+  pen.fillRect(-faceRadius * 1.4, -faceRadius * 1.4 + pitchOffset, faceRadius * 2.8, faceRadius * 1.4);
+  pen.fillStyle = '#8a5a33';
+  pen.fillRect(-faceRadius * 1.4, pitchOffset, faceRadius * 2.8, faceRadius * 1.4);
+  pen.strokeStyle = THEME.parchment;
+  pen.lineWidth = 2;
+  pen.beginPath();
+  pen.moveTo(-faceRadius, pitchOffset);
+  pen.lineTo(faceRadius, pitchOffset);
+  pen.stroke();
+  pen.restore();
+
+  // Fixed wing symbol the moving card rolls behind.
+  pen.strokeStyle = THEME.brass;
+  pen.lineWidth = 3.4;
+  pen.beginPath();
+  pen.moveTo(centreX - faceRadius * 0.62, centreY);
+  pen.lineTo(centreX - faceRadius * 0.2, centreY);
+  pen.lineTo(centreX, centreY + faceRadius * 0.14);
+  pen.lineTo(centreX + faceRadius * 0.2, centreY);
+  pen.lineTo(centreX + faceRadius * 0.62, centreY);
+  pen.stroke();
+};
+
+const decorateCompassFace = (pen, craft) => (centreX, centreY, faceRadius) => {
+  pen.save();
+  pen.translate(centreX, centreY);
+  pen.rotate(-craft.heading);
+  pen.font = `bold ${faceRadius * 0.42}px system-ui, sans-serif`;
+  pen.textAlign = 'center';
+  pen.textBaseline = 'middle';
+  const cardinalPoints = [['N', 0], ['E', Math.PI / 2], ['S', Math.PI], ['W', -Math.PI / 2]];
+  for (const [letter, bearing] of cardinalPoints) {
+    pen.save();
+    pen.rotate(bearing);
+    pen.fillStyle = letter === 'N' ? THEME.danger : THEME.parchment;
+    pen.fillText(letter, 0, -faceRadius * 0.68);
+    pen.restore();
+  }
+  paintTickRing(pen, 0, 0, faceRadius, 36, 0, TAU);
+  pen.restore();
+
+  // Lubber triangle at the top of the bezel marks the current heading.
+  pen.beginPath();
+  pen.moveTo(centreX, centreY - faceRadius * 0.98);
+  pen.lineTo(centreX - faceRadius * 0.14, centreY - faceRadius * 0.72);
+  pen.lineTo(centreX + faceRadius * 0.14, centreY - faceRadius * 0.72);
+  pen.closePath();
+  pen.fillStyle = THEME.brass;
+  pen.fill();
+
+  const headingText = `${String(headingDeg(craft.heading)).padStart(3, '0')}°`;
+  writeLine(
+    pen, headingText, centreX, centreY + faceRadius * 0.3,
+    `bold ${faceRadius * 0.36}px ui-monospace, monospace`, THEME.parchment, 'center',
+  );
+};
+
+const decorateClimbFace = (pen, craft) => (centreX, centreY, faceRadius) => {
+  paintTickRing(pen, centreX, centreY, faceRadius, 21, Math.PI * 0.75, Math.PI * 2.25);
+  const feetPerMinute = clamp(craft.vy * 197, -2000, 2000);
+  // A plunge turns the pointer red before the numbers sink in.
+  paintPointer(
+    pen, centreX, centreY, faceRadius,
+    Math.PI * 1.5 + (feetPerMinute / 2000) * Math.PI * 0.75,
+    craft.vy < -9 ? THEME.danger : THEME.brass,
+  );
+};
 
 /**
- * Top-of-screen layer: readout chips, score card, mission card with
- * progress pips, the objective arrow, and (on the landing job) the
- * centreline / sink-rate guidance bar.
+ * One slim vertical level bar beside the dial cluster. `fraction` is
+ * the filled share of the tube; the caption sits under its foot.
  */
-function drawTopHud(ctx, state, w, h) {
-  const plane = state.plane;
-  chip(ctx, 16, 14, 'ALTITUDE', `${feet(Math.max(0, plane.y))} FT`);
-  chip(ctx, 156, 14, 'SPEED', `${knots(plane.speed)} KT`, plane.stalled);
-  chip(ctx, 296, 14, 'HEADING', `${String(headingDeg(plane.heading)).padStart(3, '0')}°`);
+const paintLevelBar = (pen, barLeft, barTop, barHeight, caption, fraction, fillColour) => {
+  paintRoundedBox(
+    pen,
+    { left: barLeft, top: barTop, width: 26, height: barHeight, corner: 7 },
+    'rgba(10,18,24,0.9)', 'rgba(201,168,106,0.7)', 1.5,
+  );
+  const filledHeight = (barHeight - 6) * clamp(fraction, 0, 1);
+  paintRoundedBox(
+    pen,
+    { left: barLeft + 3, top: barTop + barHeight - 3 - filledHeight, width: 20, height: filledHeight, corner: 5 },
+    fillColour,
+  );
+  writeLine(
+    pen, caption, barLeft + 13, barTop + barHeight + 14,
+    'bold 10px system-ui, sans-serif', THEME.brass, 'center',
+  );
+};
 
-  // Score card, top right.
-  rounded(ctx, w - 216, 14, 200, 54, 10);
-  ctx.fillStyle = PANEL;
-  ctx.fill();
-  ctx.strokeStyle = 'rgba(255,209,102,0.55)';
-  ctx.lineWidth = 1.5;
-  ctx.stroke();
-  ctx.fillStyle = AMBER;
-  ctx.font = 'bold 12px system-ui, sans-serif';
-  ctx.textAlign = 'left';
-  ctx.fillText(`SORTIE ${state.level} · ${formatTime(state.time)}`, w - 204, 34);
-  ctx.fillStyle = INK;
-  ctx.font = 'bold 25px ui-monospace, Menlo, monospace';
-  ctx.fillText(`${state.score.toLocaleString('en-US')} PTS`, w - 204, 61);
+/**
+ * The bottom cluster: five dials on a riveted plate, fuel / hull /
+ * throttle bars standing alongside. Cockpit view gets a larger plate.
+ */
+const paintInstrumentCluster = (pen, game, viewWidth, viewHeight) => {
+  const craft = game.plane;
+  const inCockpit = game.camera === 'cockpit';
+  const plateWidth = Math.min(viewWidth * 0.62, inCockpit ? 720 : 640);
+  const plateHeight = inCockpit ? 148 : 128;
+  const plateLeft = (viewWidth - plateWidth) / 2;
+  const plateTop = viewHeight - plateHeight - 12;
 
-  // Mission card under the chips.
-  const mission = currentMission(state.sortie);
-  const obj = objective(state.sortie, plane);
-  rounded(ctx, 16, 80, 408, 64, 12);
-  ctx.fillStyle = 'rgba(18,28,36,0.78)';
-  ctx.fill();
-  ctx.strokeStyle = 'rgba(255,209,102,0.4)';
-  ctx.stroke();
-  ctx.fillStyle = AMBER;
-  ctx.font = 'bold 13px system-ui, sans-serif';
-  const sortieInfo = SORTIES[(state.level - 1) % SORTIES.length];
-  ctx.fillText(`JOB ${state.sortie.missionIndex + 1}/3 · ${mission.name} · ${sortieInfo.name}`, 30, 104);
-  ctx.fillStyle = INK;
-  ctx.font = 'bold 17px system-ui, sans-serif';
-  ctx.fillText(obj.label, 30, 130);
-  // Progress pips for the three jobs: done = green, current = amber.
-  MISSIONS.forEach((m, i) => {
-    ctx.beginPath();
-    ctx.arc(392 - (2 - i) * 22, 98, 7, 0, Math.PI * 2);
-    ctx.fillStyle = i < state.sortie.missionIndex ? GOOD
-      : i === state.sortie.missionIndex ? AMBER : 'rgba(255,247,221,0.3)';
-    ctx.fill();
-    void m;
+  const plateShade = pen.createLinearGradient(0, plateTop, 0, plateTop + plateHeight);
+  plateShade.addColorStop(0, 'rgba(38,52,64,0.94)');
+  plateShade.addColorStop(1, 'rgba(14,22,30,0.96)');
+  paintRoundedBox(
+    pen,
+    { left: plateLeft, top: plateTop, width: plateWidth, height: plateHeight, corner: 18 },
+    plateShade, 'rgba(201,168,106,0.8)', 2,
+  );
+
+  // Rivets in the four corners sell the sheet-metal look.
+  const rivetSpots = [
+    [plateLeft + 14, plateTop + 14],
+    [plateLeft + plateWidth - 14, plateTop + 14],
+    [plateLeft + 14, plateTop + plateHeight - 14],
+    [plateLeft + plateWidth - 14, plateTop + plateHeight - 14],
+  ];
+  for (const [rivetX, rivetY] of rivetSpots) {
+    paintDisc(pen, rivetX, rivetY, 3, '#c9a86a');
+  }
+
+  const dialRowY = plateTop + plateHeight / 2 - 8;
+  const dialRadius = plateHeight * 0.36;
+  const dialCentres = [0.13, 0.315, 0.5, 0.685, 0.87]
+    .map((share) => plateLeft + plateWidth * share);
+  const dialPlan = [
+    ['AIRSPEED KT', decorateAirspeedFace],
+    ['ALTITUDE FT', decorateAltimeterFace],
+    ['HORIZON', decorateHorizonFace],
+    ['HEADING', decorateCompassFace],
+    ['VERT SPEED', decorateClimbFace],
+  ];
+  dialPlan.forEach(([caption, decorate], slot) => {
+    paintDial(pen, dialCentres[slot], dialRowY, dialRadius, caption, decorate(pen, craft));
   });
 
-  // Objective arrow and range, top centre. The arrow rotates relative
-  // to the nose, so "up" always means "straight ahead".
-  const rel = wrapAngle(obj.bearing - plane.heading);
-  const ax = w / 2;
-  const ay = 46;
-  ctx.save();
-  ctx.translate(ax, ay);
-  ctx.rotate(rel);
-  ctx.beginPath();
-  ctx.moveTo(0, -20);
-  ctx.lineTo(12, 12);
-  ctx.lineTo(0, 5);
-  ctx.lineTo(-12, 12);
-  ctx.closePath();
-  ctx.fillStyle = AMBER;
-  ctx.fill();
-  ctx.strokeStyle = 'rgba(18,28,36,0.8)';
-  ctx.lineWidth = 2;
-  ctx.stroke();
-  ctx.restore();
-  ctx.fillStyle = INK;
-  ctx.font = 'bold 16px ui-monospace, monospace';
-  ctx.textAlign = 'center';
-  ctx.shadowColor = 'rgba(0,0,0,0.6)';
-  ctx.shadowBlur = 5;
-  ctx.fillText(`${Math.round(obj.distance)} m`, ax, ay + 42);
-  ctx.shadowBlur = 0;
+  const barHeight = plateHeight - 34;
+  const barTop = plateTop + 12;
+  paintLevelBar(
+    pen, plateLeft - 40, barTop, barHeight, 'FUEL',
+    craft.fuel / (game.fuelCap || 100), craft.fuel < 22 ? '#ff5040' : '#ff9d2e',
+  );
+  paintLevelBar(
+    pen, plateLeft + plateWidth + 14, barTop, barHeight, 'HULL',
+    craft.hull / (game.hullCap || 100), craft.hull < 30 ? '#ff5040' : THEME.healthy,
+  );
+  paintLevelBar(
+    pen, plateLeft + plateWidth + 48, barTop, barHeight, 'THR',
+    craft.throttle, THEME.brass,
+  );
+};
 
-  // Landing guidance: a localizer bar for centreline offset plus the
-  // sink rate; the dot turns green inside the touchdown window.
-  if (mission.id === 'landing' && state.mode === 'play') {
-    const offset = clamp((plane.x - WORLD.runway.x) / 160, -1, 1);
-    const barW = 220;
-    const bx = ax - barW / 2;
-    const by = ay + 56;
-    rounded(ctx, bx, by, barW, 14, 7);
-    ctx.fillStyle = 'rgba(18,28,36,0.8)';
-    ctx.fill();
-    ctx.strokeStyle = 'rgba(255,209,102,0.5)';
-    ctx.stroke();
-    ctx.fillStyle = GOOD;
-    ctx.fillRect(ax - 14, by + 2, 28, 10);
-    ctx.beginPath();
-    ctx.arc(ax + offset * (barW / 2 - 10), by + 7, 7, 0, Math.PI * 2);
-    ctx.fillStyle = Math.abs(offset) < 0.16 ? GOOD : AMBER;
-    ctx.fill();
-    ctx.fillStyle = INK;
-    ctx.font = 'bold 13px system-ui, sans-serif';
-    ctx.fillText(
-      `CENTRELINE ${Math.abs(Math.round(plane.x - WORLD.runway.x))} m ${plane.x > WORLD.runway.x ? '◀' : '▶'} · SINK ${Math.round(-plane.vy * 197)} FT/MIN`,
-      ax, by + 34,
+// ---------------------------------------------------------------------
+// Top edge: numeric readouts, score card, job card, target arrow and
+// the landing alignment aid.
+// ---------------------------------------------------------------------
+
+/** One labelled numeric readout; it flushes red when alarmed. */
+const paintReadout = (pen, left, top, caption, reading, alarmed = false) => {
+  paintRoundedBox(
+    pen,
+    { left, top, width: 128, height: 54, corner: 10 },
+    alarmed ? 'rgba(140,35,24,0.92)' : THEME.cardFace,
+    alarmed ? THEME.danger : 'rgba(255,209,102,0.55)', 1.5,
+  );
+  // A hairline of light along the top edge, like glass catching dawn.
+  pen.fillStyle = 'rgba(255,247,221,0.07)';
+  pen.fillRect(left + 8, top + 3, 112, 3);
+  pen.textBaseline = 'alphabetic';
+  writeLine(pen, caption, left + 12, top + 20, 'bold 12px system-ui, sans-serif', THEME.brass, 'left');
+  writeLine(
+    pen, reading, left + 12, top + 47,
+    'bold 25px ui-monospace, Menlo, monospace', THEME.parchment, 'left',
+  );
+};
+
+const paintUpperLayer = (pen, game, viewWidth) => {
+  const craft = game.plane;
+  paintReadout(pen, 16, 14, 'ALTITUDE', `${feet(Math.max(0, craft.y))} FT`);
+  paintReadout(pen, 156, 14, 'SPEED', `${knots(craft.speed)} KT`, craft.stalled);
+  paintReadout(pen, 296, 14, 'HEADING', `${String(headingDeg(craft.heading)).padStart(3, '0')}°`);
+
+  // Score card anchored to the top-right corner.
+  paintRoundedBox(
+    pen,
+    { left: viewWidth - 216, top: 14, width: 200, height: 54, corner: 10 },
+    THEME.cardFace, 'rgba(255,209,102,0.55)', 1.5,
+  );
+  writeLine(
+    pen, `SORTIE ${game.level} · ${formatTime(game.time)}`, viewWidth - 204, 34,
+    'bold 12px system-ui, sans-serif', THEME.brass, 'left',
+  );
+  writeLine(
+    pen, `${game.score.toLocaleString('en-US')} PTS`, viewWidth - 204, 61,
+    'bold 25px ui-monospace, Menlo, monospace', THEME.parchment, 'left',
+  );
+
+  // Job card beneath the readouts, with a pip per job in the sortie.
+  const activeJob = currentMission(game.sortie);
+  const target = objective(game.sortie, craft);
+  paintRoundedBox(
+    pen,
+    { left: 16, top: 80, width: 408, height: 64, corner: 12 },
+    'rgba(18,28,36,0.78)', 'rgba(255,209,102,0.4)',
+  );
+  const sortieProfile = SORTIES[(game.level - 1) % SORTIES.length];
+  writeLine(
+    pen,
+    `JOB ${game.sortie.missionIndex + 1}/3 · ${activeJob.name} · ${sortieProfile.name}`,
+    30, 104, 'bold 13px system-ui, sans-serif', THEME.brass, 'left',
+  );
+  writeLine(pen, target.label, 30, 130, 'bold 17px system-ui, sans-serif', THEME.parchment, 'left');
+  MISSIONS.forEach((unusedJob, jobSlot) => {
+    void unusedJob;
+    const pipColour = jobSlot < game.sortie.missionIndex
+      ? THEME.healthy
+      : jobSlot === game.sortie.missionIndex
+        ? THEME.brass
+        : 'rgba(255,247,221,0.3)';
+    paintDisc(pen, 392 - (2 - jobSlot) * 22, 98, 7, pipColour);
+  });
+
+  // Direction arrow at top centre. It is drawn relative to the nose,
+  // so pointing up always means "keep going straight".
+  const arrowX = viewWidth / 2;
+  const arrowY = 46;
+  const relativeBearing = wrapAngle(target.bearing - craft.heading);
+  pen.save();
+  pen.translate(arrowX, arrowY);
+  pen.rotate(relativeBearing);
+  pen.beginPath();
+  pen.moveTo(0, -20);
+  pen.lineTo(12, 12);
+  pen.lineTo(0, 5);
+  pen.lineTo(-12, 12);
+  pen.closePath();
+  pen.fillStyle = THEME.brass;
+  pen.fill();
+  pen.strokeStyle = 'rgba(18,28,36,0.8)';
+  pen.lineWidth = 2;
+  pen.stroke();
+  pen.restore();
+
+  pen.shadowColor = 'rgba(0,0,0,0.6)';
+  pen.shadowBlur = 5;
+  writeLine(
+    pen, `${Math.round(target.distance)} m`, arrowX, arrowY + 42,
+    'bold 16px ui-monospace, monospace', THEME.parchment, 'center',
+  );
+  pen.shadowBlur = 0;
+
+  // On the landing job, a centreline track appears under the arrow:
+  // the dot rides sideways with the offset and turns green when the
+  // aircraft is lined up inside the touchdown window.
+  if (activeJob.id === 'landing' && game.mode === 'play') {
+    const lateralShare = clamp((craft.x - WORLD.runway.x) / 160, -1, 1);
+    const trackWidth = 220;
+    const trackLeft = arrowX - trackWidth / 2;
+    const trackTop = arrowY + 56;
+    paintRoundedBox(
+      pen,
+      { left: trackLeft, top: trackTop, width: trackWidth, height: 14, corner: 7 },
+      'rgba(18,28,36,0.8)', 'rgba(255,209,102,0.5)',
+    );
+    pen.fillStyle = THEME.healthy;
+    pen.fillRect(arrowX - 14, trackTop + 2, 28, 10);
+    paintDisc(
+      pen, arrowX + lateralShare * (trackWidth / 2 - 10), trackTop + 7, 7,
+      Math.abs(lateralShare) < 0.16 ? THEME.healthy : THEME.brass,
+    );
+    const offsetMetres = Math.abs(Math.round(craft.x - WORLD.runway.x));
+    const offsetSide = craft.x > WORLD.runway.x ? '◀' : '▶';
+    const sinkRate = Math.round(-craft.vy * 197);
+    writeLine(
+      pen,
+      `CENTRELINE ${offsetMetres} m ${offsetSide} · SINK ${sinkRate} FT/MIN`,
+      arrowX, trackTop + 34, 'bold 13px system-ui, sans-serif', THEME.parchment, 'center',
     );
   }
-  void h;
-}
+};
 
-/** Seconds → "m:ss" clock text used by the score card and debrief. */
-export function formatTime(seconds) {
-  const m = Math.floor(seconds / 60);
-  const s = Math.floor(seconds % 60);
-  return `${m}:${String(s).padStart(2, '0')}`;
-}
+// ---------------------------------------------------------------------
+// Corner instruments: wind rose, climb tape, sky/fuel notes, chart and
+// the target range card.
+// ---------------------------------------------------------------------
 
 /**
- * Flashing warning banners (at most two at once) and the transient
- * centre-screen message set by main.js via `state.message`.
+ * Wind rose under the readouts. The ring turns with the aircraft so
+ * its top is always the nose; the blue shaft shows where the wind is
+ * headed in that same frame — pointing down the rose means headwind.
  */
-function drawWarnings(ctx, state, w, h) {
-  const plane = state.plane;
-  const warnings = [];
-  if (state.mode === 'play') {
-    if (plane.stalled) warnings.push('⚠ STALL — NOSE DOWN, ADD POWER');
-    if (plane.fuel <= 0) warnings.push('⚠ OUT OF FUEL — GLIDE!');
-    else if (plane.fuel < 18) warnings.push('⚠ LOW FUEL');
-    if (plane.hull < 30) warnings.push('⚠ HULL CRITICAL');
-    if (state.clearance < 55 && plane.vy < -6) warnings.push('⚠ PULL UP');
-  }
-  warnings.slice(0, 2).forEach((text, i) => {
-    // Blink: hide the banner for part of each cycle so it catches the eye.
-    if (Math.sin(state.time * 7) < -0.25) return;
-    ctx.font = 'bold 24px system-ui, sans-serif';
-    const tw = ctx.measureText(text).width;
-    rounded(ctx, (w - tw) / 2 - 18, h * 0.2 + i * 46, tw + 36, 38, 9);
-    ctx.fillStyle = 'rgba(140,35,24,0.88)';
-    ctx.fill();
-    ctx.fillStyle = '#fff';
-    ctx.textAlign = 'center';
-    ctx.fillText(text, w / 2, h * 0.2 + i * 46 + 27);
+const paintWindRose = (pen, game) => {
+  const breeze = game.sortie.wind;
+  const breezeSpeed = Math.hypot(breeze.x, breeze.z);
+  const roseX = 74;
+  const roseY = 128;
+  const roseRadius = 34;
+
+  pen.save();
+  paintDisc(pen, roseX, roseY, roseRadius, 'rgba(18,28,36,0.66)', 'rgba(255,209,102,0.55)', 1.4);
+
+  const cardinalLetters = ['N', 'E', 'S', 'W'];
+  cardinalLetters.forEach((letter, quarter) => {
+    const relative = (quarter * Math.PI) / 2 - game.plane.heading;
+    writeLine(
+      pen, letter,
+      roseX + Math.sin(relative) * (roseRadius - 9),
+      roseY - Math.cos(relative) * (roseRadius - 9) + 3,
+      'bold 10px system-ui, sans-serif', 'rgba(255,247,221,0.85)', 'center',
+    );
   });
 
-  if (state.message && state.time < state.messageUntil) {
-    ctx.font = 'bold 30px Georgia, serif';
-    const tw = ctx.measureText(state.message).width;
-    rounded(ctx, (w - tw) / 2 - 24, h * 0.3, tw + 48, 52, 12);
-    ctx.fillStyle = 'rgba(18,28,36,0.82)';
-    ctx.fill();
-    ctx.strokeStyle = AMBER;
-    ctx.stroke();
-    ctx.fillStyle = AMBER;
-    ctx.textAlign = 'center';
-    ctx.fillText(state.message, w / 2, h * 0.3 + 37);
+  if (breezeSpeed > 0.4) {
+    const shaftBearing = Math.atan2(breeze.x, breeze.z) - game.plane.heading;
+    const shaftLength = Math.min(roseRadius - 14, 8 + breezeSpeed * 1.5);
+    const tipX = roseX + Math.sin(shaftBearing) * shaftLength;
+    const tipY = roseY - Math.cos(shaftBearing) * shaftLength;
+    pen.strokeStyle = '#7fd4ff';
+    pen.fillStyle = '#7fd4ff';
+    pen.lineWidth = 2.6;
+    pen.beginPath();
+    pen.moveTo(
+      roseX - Math.sin(shaftBearing) * shaftLength * 0.45,
+      roseY + Math.cos(shaftBearing) * shaftLength * 0.45,
+    );
+    pen.lineTo(tipX, tipY);
+    pen.stroke();
+    pen.beginPath();
+    pen.moveTo(tipX, tipY);
+    pen.lineTo(tipX - Math.sin(shaftBearing - 0.42) * 9, tipY + Math.cos(shaftBearing - 0.42) * 9);
+    pen.lineTo(tipX - Math.sin(shaftBearing + 0.42) * 9, tipY + Math.cos(shaftBearing + 0.42) * 9);
+    pen.closePath();
+    pen.fill();
   }
-}
+
+  writeLine(
+    pen, `WIND ${Math.round(breezeSpeed * 1.944)} KT`, roseX, roseY + roseRadius + 16,
+    'bold 12px system-ui, sans-serif', '#fff7dd', 'center',
+  );
+  pen.restore();
+};
 
 /**
- * Wind compass, top-left under the score: a small rose showing where the
- * wind blows toward relative to the nose, with its speed in knots. The
- * arrow is drawn in aircraft-relative space, so a headwind points down
- * the rose at the pilot and a tailwind pushes her up it — the two cases
- * that matter on final approach read at a glance.
+ * Climb tape down the right edge, scaled to twelve metres per second
+ * either way. The arrowhead rides the tape and changes colour with
+ * how urgently the ground is approaching.
  */
-function drawWindCompass(ctx, state, w, h) {
-  const wind = state.sortie.wind;
-  const speed = Math.hypot(wind.x, wind.z);
-  const cx = 74;
-  const cy = 128;
-  const r = 34;
-  ctx.save();
-  ctx.beginPath();
-  ctx.arc(cx, cy, r, 0, Math.PI * 2);
-  ctx.fillStyle = 'rgba(18,28,36,0.66)';
-  ctx.fill();
-  ctx.strokeStyle = 'rgba(255,209,102,0.55)';
-  ctx.lineWidth = 1.4;
-  ctx.stroke();
-  // Cardinal ticks, rotated so the top of the rose is always the nose.
-  ctx.fillStyle = 'rgba(255,247,221,0.85)';
-  ctx.font = 'bold 10px system-ui, sans-serif';
-  ctx.textAlign = 'center';
-  const labels = ['N', 'E', 'S', 'W'];
-  for (let i = 0; i < 4; i++) {
-    const worldAngle = (i * Math.PI) / 2;
-    const rel = worldAngle - state.plane.heading;
-    const lx = cx + Math.sin(rel) * (r - 9);
-    const ly = cy - Math.cos(rel) * (r - 9) + 3;
-    ctx.fillText(labels[i], lx, ly);
+const paintClimbTape = (pen, game, viewWidth, viewHeight) => {
+  const craft = game.plane;
+  const tapeX = viewWidth - 46;
+  const tapeCentreY = viewHeight * 0.46;
+  const tapeHalfSpan = 92;
+  const shownRate = Math.max(-12, Math.min(12, craft.vy));
+
+  pen.save();
+  paintRoundedBox(
+    pen,
+    { left: tapeX - 17, top: tapeCentreY - tapeHalfSpan - 14, width: 34, height: tapeHalfSpan * 2 + 28, corner: 9 },
+    'rgba(18,28,36,0.62)', 'rgba(255,209,102,0.4)', 1.2,
+  );
+
+  pen.strokeStyle = 'rgba(255,247,221,0.6)';
+  for (let rateMark = -12; rateMark <= 12; rateMark += 4) {
+    const markY = tapeCentreY - (rateMark / 12) * tapeHalfSpan;
+    const markReach = rateMark === 0 ? 11 : 7;
+    pen.beginPath();
+    pen.moveTo(tapeX - markReach, markY);
+    pen.lineTo(tapeX + markReach, markY);
+    pen.stroke();
   }
-  if (speed > 0.4) {
-    // Wind vector in aircraft-relative space: rotate the world vector by
-    // minus heading, then draw from the centre toward where it blows.
-    const relAngle = Math.atan2(wind.x, wind.z) - state.plane.heading;
-    const len = Math.min(r - 14, 8 + speed * 1.5);
-    const tipX = cx + Math.sin(relAngle) * len;
-    const tipY = cy - Math.cos(relAngle) * len;
-    ctx.strokeStyle = '#7fd4ff';
-    ctx.fillStyle = '#7fd4ff';
-    ctx.lineWidth = 2.6;
-    ctx.beginPath();
-    ctx.moveTo(cx - Math.sin(relAngle) * len * 0.45, cy + Math.cos(relAngle) * len * 0.45);
-    ctx.lineTo(tipX, tipY);
-    ctx.stroke();
-    ctx.beginPath();
-    ctx.moveTo(tipX, tipY);
-    ctx.lineTo(tipX - Math.sin(relAngle - 0.42) * 9, tipY + Math.cos(relAngle - 0.42) * 9);
-    ctx.lineTo(tipX - Math.sin(relAngle + 0.42) * 9, tipY + Math.cos(relAngle + 0.42) * 9);
-    ctx.closePath();
-    ctx.fill();
-  }
-  ctx.fillStyle = '#fff7dd';
-  ctx.font = 'bold 12px system-ui, sans-serif';
-  ctx.fillText(`WIND ${Math.round(speed * 1.944)} KT`, cx, cy + r + 16);
-  ctx.restore();
-}
+
+  const pointerY = tapeCentreY - (shownRate / 12) * tapeHalfSpan;
+  const pointerColour = craft.vy >= 0 ? '#37e08b' : craft.vy >= -5 ? '#ffd166' : '#ff8a70';
+  pen.fillStyle = pointerColour;
+  pen.beginPath();
+  pen.moveTo(tapeX - 13, pointerY);
+  pen.lineTo(tapeX + 3, pointerY - 7);
+  pen.lineTo(tapeX + 3, pointerY + 7);
+  pen.closePath();
+  pen.fill();
+
+  writeLine(pen, 'VSI', tapeX, tapeCentreY - tapeHalfSpan - 22, 'bold 11px system-ui, sans-serif', pointerColour, 'center');
+  const rateCopy = `${craft.vy >= 0 ? '+' : ''}${craft.vy.toFixed(1)}`;
+  writeLine(pen, rateCopy, tapeX, tapeCentreY + tapeHalfSpan + 26, 'bold 11px system-ui, sans-serif', '#fff7dd', 'center');
+  pen.restore();
+};
 
 /**
- * Vertical-speed tape on the right edge: climb above the centre mark,
- * sink below it, scaled to ±12 m/s with the needle easing through the
- * numbers. On final approach this is the gauge that keeps the flare
- * honest; in a storm it dances, which is its own warning.
+ * Two quiet planning notes bottom-left: what the sky is doing, and
+ * how long the tank lasts at the present throttle setting. Both stay
+ * muted until they deserve attention.
  */
-function drawVerticalSpeed(ctx, state, w, h) {
-  const plane = state.plane;
-  const x = w - 46;
-  const cy = h * 0.46;
-  const half = 92;
-  const clamped = Math.max(-12, Math.min(12, plane.vy));
-  ctx.save();
-  rounded(ctx, x - 17, cy - half - 14, 34, half * 2 + 28, 9);
-  ctx.fillStyle = 'rgba(18,28,36,0.62)';
-  ctx.fill();
-  ctx.strokeStyle = 'rgba(255,209,102,0.4)';
-  ctx.lineWidth = 1.2;
-  ctx.stroke();
-  // Tick marks every 4 m/s, longer at the extremes.
-  ctx.strokeStyle = 'rgba(255,247,221,0.6)';
-  for (let v = -12; v <= 12; v += 4) {
-    const ty = cy - (v / 12) * half;
-    const tick = v === 0 ? 11 : 7;
-    ctx.beginPath();
-    ctx.moveTo(x - tick, ty);
-    ctx.lineTo(x + tick, ty);
-    ctx.stroke();
-  }
-  // The needle: a filled arrowhead riding the tape, green climbing,
-  // amber sinking gently, red sinking like a stone.
-  const ny = cy - (clamped / 12) * half;
-  const colour = plane.vy >= 0 ? '#37e08b' : plane.vy >= -5 ? '#ffd166' : '#ff8a70';
-  ctx.fillStyle = colour;
-  ctx.beginPath();
-  ctx.moveTo(x - 13, ny);
-  ctx.lineTo(x + 3, ny - 7);
-  ctx.lineTo(x + 3, ny + 7);
-  ctx.closePath();
-  ctx.fill();
-  ctx.font = 'bold 11px system-ui, sans-serif';
-  ctx.textAlign = 'center';
-  ctx.fillText('VSI', x, cy - half - 22);
-  ctx.fillStyle = '#fff7dd';
-  ctx.fillText(`${plane.vy >= 0 ? '+' : ''}${plane.vy.toFixed(1)}`, x, cy + half + 26);
-  ctx.restore();
-}
+const paintSkyAndFuelNotes = (pen, game, viewHeight) => {
+  const craft = game.plane;
+  pen.save();
 
-/**
- * Weather note and fuel endurance, bottom-left above the panel: what the
- * sky is doing right now, and how many minutes the tank buys at the
- * current burn. Both are planning numbers, so they sit quiet and small
- * until they turn amber.
- */
-function drawWeatherAndEndurance(ctx, state, w, h) {
-  const plane = state.plane;
-  ctx.save();
-  ctx.textAlign = 'left';
-  const note = state.weatherNote || '';
-  if (note) {
-    ctx.font = 'bold 13px system-ui, sans-serif';
-    const tw = ctx.measureText(note).width;
-    rounded(ctx, 14, h - 196, tw + 22, 26, 8);
-    ctx.fillStyle = 'rgba(18,28,36,0.62)';
-    ctx.fill();
-    ctx.fillStyle = state.weather && state.weather.rain > 0.38 ? '#7fd4ff' : '#fff7dd';
-    ctx.fillText(note, 25, h - 178);
+  const skyCopy = game.weatherNote || '';
+  if (skyCopy) {
+    const skyWidth = measureCopy(pen, skyCopy, 'bold 13px system-ui, sans-serif');
+    paintRoundedBox(
+      pen,
+      { left: 14, top: viewHeight - 196, width: skyWidth + 22, height: 26, corner: 8 },
+      'rgba(18,28,36,0.62)',
+    );
+    const skyColour = game.weather && game.weather.rain > 0.38 ? '#7fd4ff' : '#fff7dd';
+    writeLine(pen, skyCopy, 25, viewHeight - 178, 'bold 13px system-ui, sans-serif', skyColour, 'left');
   }
-  const burnPerMinute = (0.16 + plane.throttle * 0.5) * 60;
-  const minutes = burnPerMinute > 0 ? plane.fuel / burnPerMinute : 99;
-  const label = plane.fuel <= 0
+
+  const burnEachMinute = (0.16 + craft.throttle * 0.5) * 60;
+  const minutesLeft = burnEachMinute > 0 ? craft.fuel / burnEachMinute : 99;
+  const enduranceCopy = craft.fuel <= 0
     ? 'TANK DRY — GLIDE HOME'
-    : `ENDURANCE ${minutes.toFixed(1)} MIN AT THIS THROTTLE`;
-  ctx.font = 'bold 12px system-ui, sans-serif';
-  const tw = ctx.measureText(label).width;
-  rounded(ctx, 14, h - 164, tw + 22, 24, 8);
-  ctx.fillStyle = 'rgba(18,28,36,0.55)';
-  ctx.fill();
-  ctx.fillStyle = minutes < 1.2 ? '#ff8a70' : minutes < 2.5 ? '#ffd166' : 'rgba(255,247,221,0.9)';
-  ctx.fillText(label, 25, h - 148);
-  ctx.restore();
-}
+    : `ENDURANCE ${minutesLeft.toFixed(1)} MIN AT THIS THROTTLE`;
+  const enduranceWidth = measureCopy(pen, enduranceCopy, 'bold 12px system-ui, sans-serif');
+  paintRoundedBox(
+    pen,
+    { left: 14, top: viewHeight - 164, width: enduranceWidth + 22, height: 24, corner: 8 },
+    'rgba(18,28,36,0.55)',
+  );
+  const enduranceColour = minutesLeft < 1.2
+    ? '#ff8a70'
+    : minutesLeft < 2.5
+      ? '#ffd166'
+      : 'rgba(255,247,221,0.9)';
+  writeLine(pen, enduranceCopy, 25, viewHeight - 148, 'bold 12px system-ui, sans-serif', enduranceColour, 'left');
+  pen.restore();
+};
 
 /**
- * Archipelago minimap, bottom-right above the panel: every island as a
- * soft blob, the cargo village and home strip marked, the ring course
- * as gold dots, and the courier as a white arrow that turns with her
- * heading. North is up, always — the compass rose beside it handles the
- * aircraft-relative reading, this one is for planning the route home.
+ * Chart of the archipelago, bottom-right. North stays up here — this
+ * is the planning view, unlike the aircraft-relative wind rose.
+ * Islands, storm smudges, ring course, cargo village, home strip and
+ * the courier's own arrow all share one world-to-chart projection.
  */
-function drawMinimap(ctx, state, w, h) {
-  const size = 148;
-  const x0 = w - size - 16;
-  const y0 = h - size - 178;
-  // World window: the whole course, start lagoon to home island and a
-  // margin of open sea on every side.
-  const world = { minX: -2100, maxX: 2100, minZ: -1100, maxZ: 3600 };
-  const sx = (x) => x0 + ((x - world.minX) / (world.maxX - world.minX)) * size;
-  const sz = (z) => y0 + size - ((z - world.minZ) / (world.maxZ - world.minZ)) * size;
-  ctx.save();
-  rounded(ctx, x0 - 6, y0 - 6, size + 12, size + 12, 12);
-  ctx.fillStyle = 'rgba(14, 52, 74, 0.78)';
-  ctx.fill();
-  ctx.strokeStyle = 'rgba(255,209,102,0.45)';
-  ctx.lineWidth = 1.3;
-  ctx.stroke();
-  ctx.beginPath();
-  ctx.rect(x0, y0, size, size);
-  ctx.clip();
-  // Islands: green discs sized by their radius, snow-peaked ones paler.
-  for (const island of ISLANDS) {
-    const r = (island.r / (world.maxX - world.minX)) * size;
-    ctx.fillStyle = island.peak > 240 ? 'rgba(125, 150, 105, 0.95)' : 'rgba(88, 162, 76, 0.95)';
-    ctx.beginPath();
-    ctx.arc(sx(island.x), sz(island.z), r, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = 'rgba(232, 207, 154, 0.8)';
-    ctx.beginPath();
-    ctx.arc(sx(island.x), sz(island.z), r * 0.82, 0, Math.PI * 2);
-    ctx.globalAlpha = 0.35;
-    ctx.fill();
-    ctx.globalAlpha = 1;
+const paintChart = (pen, game, viewWidth, viewHeight) => {
+  const chartSize = 148;
+  const chartLeft = viewWidth - chartSize - 16;
+  const chartTop = viewHeight - chartSize - 178;
+  const chartWindow = { west: -2100, east: 2100, south: -1100, north: 3600 };
+  const projectX = (worldX) => chartLeft
+    + ((worldX - chartWindow.west) / (chartWindow.east - chartWindow.west)) * chartSize;
+  const projectZ = (worldZ) => chartTop + chartSize
+    - ((worldZ - chartWindow.south) / (chartWindow.north - chartWindow.south)) * chartSize;
+  const projectRadius = (worldRadius) => (worldRadius / (chartWindow.east - chartWindow.west)) * chartSize;
+
+  pen.save();
+  paintRoundedBox(
+    pen,
+    { left: chartLeft - 6, top: chartTop - 6, width: chartSize + 12, height: chartSize + 12, corner: 12 },
+    'rgba(14, 52, 74, 0.78)', 'rgba(255,209,102,0.45)', 1.3,
+  );
+  pen.beginPath();
+  pen.rect(chartLeft, chartTop, chartSize, chartSize);
+  pen.clip();
+
+  // Landmasses first, each with a paler sandy heart.
+  for (const landmass of ISLANDS) {
+    const landRadius = projectRadius(landmass.r);
+    const landColour = landmass.peak > 240
+      ? 'rgba(125, 150, 105, 0.95)'
+      : 'rgba(88, 162, 76, 0.95)';
+    paintDisc(pen, projectX(landmass.x), projectZ(landmass.z), landRadius, landColour);
+    pen.globalAlpha = 0.35;
+    paintDisc(pen, projectX(landmass.x), projectZ(landmass.z), landRadius * 0.82, 'rgba(232, 207, 154, 0.8)');
+    pen.globalAlpha = 1;
   }
-  // Storm cells as grey smudges, so the pilot can route around weather
-  // instead of discovering it with the wing.
-  if (state.weather) {
-    for (const cell of state.weather.cells) {
-      const r = (cell.radius / (world.maxX - world.minX)) * size;
-      const grad = ctx.createRadialGradient(sx(cell.x), sz(cell.z), 0, sx(cell.x), sz(cell.z), r);
-      grad.addColorStop(0, 'rgba(90, 105, 122, 0.75)');
-      grad.addColorStop(1, 'rgba(90, 105, 122, 0)');
-      ctx.fillStyle = grad;
-      ctx.beginPath();
-      ctx.arc(sx(cell.x), sz(cell.z), r, 0, Math.PI * 2);
-      ctx.fill();
+
+  // Weather cells fade out at their edges, like ink in water.
+  if (game.weather) {
+    for (const cell of game.weather.cells) {
+      const cellRadius = projectRadius(cell.radius);
+      const cellShade = pen.createRadialGradient(
+        projectX(cell.x), projectZ(cell.z), 0,
+        projectX(cell.x), projectZ(cell.z), cellRadius,
+      );
+      cellShade.addColorStop(0, 'rgba(90, 105, 122, 0.75)');
+      cellShade.addColorStop(1, 'rgba(90, 105, 122, 0)');
+      paintDisc(pen, projectX(cell.x), projectZ(cell.z), cellRadius, cellShade);
     }
   }
-  // Ring course: gold dots, threaded ones dimmed, the live one pulsing.
-  state.sortie.rings.forEach((ring, i) => {
-    const live = i === state.sortie.ringIndex && state.sortie.missionIndex === 0;
-    ctx.fillStyle = ring.done ? 'rgba(255,209,102,0.3)' : '#ffd166';
-    ctx.beginPath();
-    ctx.arc(sx(ring.x), sz(ring.z), live ? 4 + Math.sin(state.time * 5) * 1.2 : 3, 0, Math.PI * 2);
-    ctx.fill();
+
+  // Ring course: threaded rings dim, the live one breathes.
+  game.sortie.rings.forEach((ringGate, gateSlot) => {
+    const isLiveGate = gateSlot === game.sortie.ringIndex && game.sortie.missionIndex === 0;
+    const gateRadius = isLiveGate ? 4 + Math.sin(game.time * 5) * 1.2 : 3;
+    paintDisc(
+      pen, projectX(ringGate.x), projectZ(ringGate.z), gateRadius,
+      ringGate.done ? 'rgba(255,209,102,0.3)' : '#ffd166',
+    );
   });
-  // Cargo village target and home strip.
-  const ct = WORLD.cargoTarget;
-  ctx.strokeStyle = '#ff8a70';
-  ctx.lineWidth = 1.6;
-  ctx.beginPath();
-  ctx.arc(sx(ct.x), sz(ct.z), 6, 0, Math.PI * 2);
-  ctx.stroke();
-  ctx.fillStyle = '#ff8a70';
-  ctx.beginPath();
-  ctx.arc(sx(ct.x), sz(ct.z), 2, 0, Math.PI * 2);
-  ctx.fill();
-  const rw = WORLD.runway;
-  ctx.strokeStyle = '#ffffff';
-  ctx.lineWidth = 3;
-  ctx.beginPath();
-  ctx.moveTo(sx(rw.x), sz(rw.z - rw.length / 2));
-  ctx.lineTo(sx(rw.x), sz(rw.z + rw.length / 2));
-  ctx.stroke();
-  // The courier herself: a white arrow, nose toward her heading.
-  const px = sx(state.plane.x);
-  const py = sz(state.plane.z);
-  const heading = state.plane.heading;
-  ctx.fillStyle = '#ffffff';
-  ctx.strokeStyle = 'rgba(18,28,36,0.8)';
-  ctx.lineWidth = 1;
-  ctx.beginPath();
-  ctx.moveTo(px + Math.sin(heading) * 8, py - Math.cos(heading) * 8);
-  ctx.lineTo(px + Math.sin(heading + 2.5) * 6, py - Math.cos(heading + 2.5) * 6);
-  ctx.lineTo(px + Math.sin(heading - 2.5) * 6, py - Math.cos(heading - 2.5) * 6);
-  ctx.closePath();
-  ctx.fill();
-  ctx.stroke();
-  ctx.restore();
-  ctx.save();
-  ctx.fillStyle = 'rgba(255,247,221,0.9)';
-  ctx.font = 'bold 11px system-ui, sans-serif';
-  ctx.textAlign = 'right';
-  ctx.fillText('N ↑', x0 + size, y0 - 12);
-  ctx.restore();
-}
+
+  // Cargo village as a coral target, home strip as a white dash.
+  const village = WORLD.cargoTarget;
+  pen.beginPath();
+  pen.arc(projectX(village.x), projectZ(village.z), 6, 0, TAU);
+  pen.strokeStyle = '#ff8a70';
+  pen.lineWidth = 1.6;
+  pen.stroke();
+  paintDisc(pen, projectX(village.x), projectZ(village.z), 2, '#ff8a70');
+
+  const strip = WORLD.runway;
+  pen.strokeStyle = '#ffffff';
+  pen.lineWidth = 3;
+  pen.beginPath();
+  pen.moveTo(projectX(strip.x), projectZ(strip.z - strip.length / 2));
+  pen.lineTo(projectX(strip.x), projectZ(strip.z + strip.length / 2));
+  pen.stroke();
+
+  // The courier herself, nose along her heading.
+  const courierX = projectX(game.plane.x);
+  const courierY = projectZ(game.plane.z);
+  const courierHeading = game.plane.heading;
+  pen.beginPath();
+  pen.moveTo(courierX + Math.sin(courierHeading) * 8, courierY - Math.cos(courierHeading) * 8);
+  pen.lineTo(courierX + Math.sin(courierHeading + 2.5) * 6, courierY - Math.cos(courierHeading + 2.5) * 6);
+  pen.lineTo(courierX + Math.sin(courierHeading - 2.5) * 6, courierY - Math.cos(courierHeading - 2.5) * 6);
+  pen.closePath();
+  pen.fillStyle = '#ffffff';
+  pen.fill();
+  pen.strokeStyle = 'rgba(18,28,36,0.8)';
+  pen.lineWidth = 1;
+  pen.stroke();
+  pen.restore();
+
+  pen.save();
+  writeLine(
+    pen, 'N ↑', chartLeft + chartSize, chartTop - 12,
+    'bold 11px system-ui, sans-serif', 'rgba(255,247,221,0.9)', 'right',
+  );
+  pen.restore();
+};
 
 /**
- * Objective range chip under the wind compass: distance to the current
- * job in metres or kilometres, time to run at the present groundspeed,
- * and whether she is closing or opening. The arrow elsewhere says
- * "that way"; this chip says "how long", which is what fuel planning
- * and ring-run pacing actually need.
+ * Range card under the wind rose. The arrow up top answers "which
+ * way"; this answers "how far, and how long at this closing speed" —
+ * the numbers fuel and pacing decisions actually turn on.
  */
-function drawObjectiveRange(ctx, state, w, h) {
-  if (state.mode !== 'play') return;
-  const plane = state.plane;
-  const obj = objective(state.sortie, plane);
-  const dist = obj.distance;
-  const distLabel = dist >= 1000
-    ? `${(dist / 1000).toFixed(2)} KM`
-    : `${Math.round(dist)} M`;
-  // Closing speed along the bearing: groundspeed projected onto the
-  // direction of the target, so a beam reach reads near zero honestly.
-  const relBearing = wrapAngle(obj.bearing - plane.heading);
-  const closing = Math.cos(relBearing) * plane.speed;
-  const eta = closing > 4 ? dist / closing : null;
-  const etaLabel = eta === null
+const paintRangeCard = (pen, game) => {
+  if (game.mode !== 'play') return;
+  const craft = game.plane;
+  const target = objective(game.sortie, craft);
+  const distanceCopy = target.distance >= 1000
+    ? `${(target.distance / 1000).toFixed(2)} KM`
+    : `${Math.round(target.distance)} M`;
+
+  // Closing speed is groundspeed projected onto the target bearing,
+  // so flying across the bearing honestly reads as making no ground.
+  const bearingOffset = wrapAngle(target.bearing - craft.heading);
+  const closingSpeed = Math.cos(bearingOffset) * craft.speed;
+  const secondsToRun = closingSpeed > 4 ? target.distance / closingSpeed : null;
+  const etaCopy = secondsToRun === null
     ? 'NOT CLOSING — TURN IN'
-    : eta < 60
-      ? `${Math.ceil(eta)} S TO RUN`
-      : `${Math.floor(eta / 60)}:${String(Math.ceil(eta % 60)).padStart(2, '0')} TO RUN`;
-  const lines = [
-    `${obj.label}`,
-    `${distLabel} · ${etaLabel}`,
-  ];
-  ctx.save();
-  ctx.font = 'bold 12px system-ui, sans-serif';
-  const tw = Math.max(...lines.map((line) => ctx.measureText(line).width));
-  rounded(ctx, 14, 196, tw + 22, 46, 9);
-  ctx.fillStyle = 'rgba(18,28,36,0.62)';
-  ctx.fill();
-  ctx.strokeStyle = 'rgba(255,209,102,0.35)';
-  ctx.lineWidth = 1.1;
-  ctx.stroke();
-  ctx.textAlign = 'left';
-  ctx.fillStyle = '#ffd166';
-  ctx.fillText(lines[0], 25, 215);
-  ctx.fillStyle = eta === null ? '#ff8a70' : '#fff7dd';
-  ctx.fillText(lines[1], 25, 233);
-  ctx.restore();
-}
+    : secondsToRun < 60
+      ? `${Math.ceil(secondsToRun)} S TO RUN`
+      : `${Math.floor(secondsToRun / 60)}:${String(Math.ceil(secondsToRun % 60)).padStart(2, '0')} TO RUN`;
+
+  const cardLines = [`${target.label}`, `${distanceCopy} · ${etaCopy}`];
+  pen.save();
+  const widestLine = Math.max(
+    ...cardLines.map((lineCopy) => measureCopy(pen, lineCopy, 'bold 12px system-ui, sans-serif')),
+  );
+  paintRoundedBox(
+    pen,
+    { left: 14, top: 196, width: widestLine + 22, height: 46, corner: 9 },
+    'rgba(18,28,36,0.62)', 'rgba(255,209,102,0.35)', 1.1,
+  );
+  writeLine(pen, cardLines[0], 25, 215, 'bold 12px system-ui, sans-serif', '#ffd166', 'left');
+  writeLine(
+    pen, cardLines[1], 25, 233, 'bold 12px system-ui, sans-serif',
+    secondsToRun === null ? '#ff8a70' : '#fff7dd', 'left',
+  );
+  pen.restore();
+};
+
+// ---------------------------------------------------------------------
+// Transient material: dispatcher note, feat banner, flashing alerts
+// and the centre message.
+// ---------------------------------------------------------------------
 
 /**
- * Sortie briefing card: the dispatcher's one line of context, shown for
- * the first seconds of a sortie under the mission card, then gone. It
- * fades rather than vanishing, so it never startles mid-ring.
+ * The dispatcher's opening line for a sortie. It lingers a few seconds
+ * under the job card, then fades out rather than snapping away.
  */
-function drawBriefing(ctx, state, w, h) {
-  if (!state.briefing || state.mode !== 'play') return;
-  const remaining = (state.briefingUntil || 0) - state.time;
-  if (remaining <= 0) return;
-  const alpha = Math.min(1, remaining / 1.6);
-  ctx.save();
-  ctx.globalAlpha = alpha;
-  ctx.font = 'italic 16px Georgia, serif';
-  const tw = ctx.measureText(state.briefing).width;
-  rounded(ctx, (w - tw) / 2 - 20, h * 0.155, tw + 40, 36, 10);
-  ctx.fillStyle = 'rgba(18,28,36,0.66)';
-  ctx.fill();
-  ctx.strokeStyle = 'rgba(255,209,102,0.4)';
-  ctx.lineWidth = 1.1;
-  ctx.stroke();
-  ctx.fillStyle = '#fff7dd';
-  ctx.textAlign = 'center';
-  ctx.fillText(state.briefing, w / 2, h * 0.155 + 24);
-  ctx.restore();
-}
+const paintDispatcherNote = (pen, game, viewWidth, viewHeight) => {
+  if (!game.briefing || game.mode !== 'play') return;
+  const secondsRemaining = (game.briefingUntil || 0) - game.time;
+  if (secondsRemaining <= 0) return;
+
+  pen.save();
+  pen.globalAlpha = Math.min(1, secondsRemaining / 1.6);
+  const noteWidth = measureCopy(pen, game.briefing, 'italic 16px Georgia, serif');
+  paintRoundedBox(
+    pen,
+    { left: (viewWidth - noteWidth) / 2 - 20, top: viewHeight * 0.155, width: noteWidth + 40, height: 36, corner: 10 },
+    'rgba(18,28,36,0.66)', 'rgba(255,209,102,0.4)', 1.1,
+  );
+  writeLine(
+    pen, game.briefing, viewWidth / 2, viewHeight * 0.155 + 24,
+    'italic 16px Georgia, serif', '#fff7dd', 'center',
+  );
+  pen.restore();
+};
 
 /**
- * Feat toast: when a feat is earned mid-flight it slides in from the
- * right edge with its name and points, holds, then slides away. The
- * centre message stays free for mission calls; feats get their own
- * corner so a DEAD-EYE never hides a STALL warning.
+ * Feat banner sliding in from the right edge. Feats get their own
+ * corner so celebrating one can never cover a stall alert.
  */
-function drawFeatToast(ctx, state, w, h) {
-  const toast = state.featToast;
-  if (!toast) return;
-  const age = state.time - toast.at;
-  if (age < 0 || age > 3.6) return;
-  // Slide in over 0.35 s, hold, slide out over the last 0.5 s.
-  const slide = age < 0.35
-    ? age / 0.35
-    : age > 3.1
-      ? Math.max(0, (3.6 - age) / 0.5)
+const paintFeatBanner = (pen, game, viewWidth) => {
+  const banner = game.featToast;
+  if (!banner) return;
+  const bannerAge = game.time - banner.at;
+  if (bannerAge < 0 || bannerAge > 3.6) return;
+
+  // Quick arrival, a hold, then a slightly slower departure.
+  const travelShare = bannerAge < 0.35
+    ? bannerAge / 0.35
+    : bannerAge > 3.1
+      ? Math.max(0, (3.6 - bannerAge) / 0.5)
       : 1;
-  const ease = 1 - Math.pow(1 - slide, 3);
-  const boxW = 252;
-  const x = w - (boxW + 18) * ease;
-  const y = 118;
-  ctx.save();
-  ctx.globalAlpha = Math.min(1, slide * 1.6);
-  rounded(ctx, x, y, boxW, 58, 11);
-  ctx.fillStyle = 'rgba(24, 38, 30, 0.9)';
-  ctx.fill();
-  ctx.strokeStyle = '#37e08b';
-  ctx.lineWidth = 1.6;
-  ctx.stroke();
-  // Medal disc with a star.
-  ctx.fillStyle = '#ffd166';
-  ctx.beginPath();
-  ctx.arc(x + 32, y + 29, 17, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.fillStyle = '#8a5a12';
-  ctx.font = 'bold 19px system-ui, sans-serif';
-  ctx.textAlign = 'center';
-  ctx.fillText('★', x + 32, y + 36);
-  ctx.textAlign = 'left';
-  ctx.fillStyle = '#37e08b';
-  ctx.font = 'bold 11px system-ui, sans-serif';
-  ctx.fillText('FEAT EARNED', x + 60, y + 22);
-  ctx.fillStyle = '#fff7dd';
-  ctx.font = 'bold 17px Georgia, serif';
-  ctx.fillText(toast.name, x + 60, y + 44);
-  ctx.fillStyle = '#ffd166';
-  ctx.font = 'bold 14px system-ui, sans-serif';
-  ctx.textAlign = 'right';
-  ctx.fillText('+250', x + boxW - 14, y + 36);
-  ctx.restore();
-}
+  const easedTravel = 1 - Math.pow(1 - travelShare, 3);
+  const bannerWidth = 252;
+  const bannerLeft = viewWidth - (bannerWidth + 18) * easedTravel;
+  const bannerTop = 118;
+
+  pen.save();
+  pen.globalAlpha = Math.min(1, travelShare * 1.6);
+  paintRoundedBox(
+    pen,
+    { left: bannerLeft, top: bannerTop, width: bannerWidth, height: 58, corner: 11 },
+    'rgba(24, 38, 30, 0.9)', '#37e08b', 1.6,
+  );
+  paintDisc(pen, bannerLeft + 32, bannerTop + 29, 17, '#ffd166');
+  writeLine(pen, '★', bannerLeft + 32, bannerTop + 36, 'bold 19px system-ui, sans-serif', '#8a5a12', 'center');
+  writeLine(pen, 'FEAT EARNED', bannerLeft + 60, bannerTop + 22, 'bold 11px system-ui, sans-serif', '#37e08b', 'left');
+  writeLine(pen, banner.name, bannerLeft + 60, bannerTop + 44, 'bold 17px Georgia, serif', '#fff7dd', 'left');
+  writeLine(
+    pen, '+250', bannerLeft + bannerWidth - 14, bannerTop + 36,
+    'bold 14px system-ui, sans-serif', '#ffd166', 'right',
+  );
+  pen.restore();
+};
 
 /**
- * Controls overlay, toggled with H: every key on one card, plus the
- * three jobs in order, for a pilot who joined mid-season. It dims the
- * world but never pauses it — reading the card in a storm is its own
- * lesson, and P is right there beside H.
+ * Flashing alert banners (never more than two stacked) plus the
+ * centre-screen message the main loop sets for mission calls.
  */
-export function drawHelp(ctx, state, w, h) {
-  if (!state.helpOpen) return;
-  ctx.save();
-  ctx.fillStyle = 'rgba(10,18,26,0.62)';
-  ctx.fillRect(0, 0, w, h);
-  const cardW = 460;
-  const cardH = 430;
-  const x = (w - cardW) / 2;
-  const y = (h - cardH) / 2;
-  rounded(ctx, x, y, cardW, cardH, 16);
-  ctx.fillStyle = 'rgba(18,28,36,0.96)';
-  ctx.fill();
-  ctx.strokeStyle = AMBER;
-  ctx.lineWidth = 1.8;
-  ctx.stroke();
-  ctx.textAlign = 'center';
-  ctx.fillStyle = AMBER;
-  ctx.font = 'bold 26px Georgia, serif';
-  ctx.fillText('DAWN COURIER — CONTROLS', w / 2, y + 44);
-  ctx.font = '15px system-ui, sans-serif';
-  ctx.fillStyle = 'rgba(255,247,221,0.88)';
-  ctx.fillText('Thread the rings · drop the crate · bring her home', w / 2, y + 72);
-  let rowY = y + 112;
-  for (const [keys, action] of KEYS_HELP) {
-    ctx.textAlign = 'right';
-    ctx.font = 'bold 15px system-ui, sans-serif';
-    ctx.fillStyle = '#7fd4ff';
-    ctx.fillText(keys, w / 2 - 18, rowY);
-    ctx.textAlign = 'left';
-    ctx.font = '15px system-ui, sans-serif';
-    ctx.fillStyle = '#fff7dd';
-    ctx.fillText(action, w / 2 + 18, rowY);
-    rowY += 27;
+const paintAlertsAndMessage = (pen, game, viewWidth, viewHeight) => {
+  const craft = game.plane;
+  const activeAlerts = [];
+  if (game.mode === 'play') {
+    if (craft.stalled) activeAlerts.push('⚠ STALL — NOSE DOWN, ADD POWER');
+    if (craft.fuel <= 0) activeAlerts.push('⚠ OUT OF FUEL — GLIDE!');
+    else if (craft.fuel < 18) activeAlerts.push('⚠ LOW FUEL');
+    if (craft.hull < 30) activeAlerts.push('⚠ HULL CRITICAL');
+    if (game.clearance < 55 && craft.vy < -6) activeAlerts.push('⚠ PULL UP');
   }
-  ctx.textAlign = 'center';
-  ctx.font = 'italic 14px Georgia, serif';
-  ctx.fillStyle = 'rgba(255,247,221,0.75)';
-  ctx.fillText('H closes this card · P pauses · M mutes', w / 2, y + cardH - 24);
-  ctx.restore();
-}
 
-/** Full in-flight HUD: top layer, instrument panel, then warnings. */
-export function drawHud(ctx, state, w, h) {
-  drawTopHud(ctx, state, w, h);
-  drawPanel(ctx, state, w, h);
-  drawWindCompass(ctx, state, w, h);
-  drawObjectiveRange(ctx, state, w, h);
-  drawVerticalSpeed(ctx, state, w, h);
-  drawWeatherAndEndurance(ctx, state, w, h);
-  drawMinimap(ctx, state, w, h);
-  drawBriefing(ctx, state, w, h);
-  drawFeatToast(ctx, state, w, h);
-  drawWarnings(ctx, state, w, h);
-  drawHelp(ctx, state, w, h);
-}
-
-/**
- * Title screen over the attract-mode flight: masthead, the three jobs,
- * key help, best score and the pulsing take-off button.
- */
-export function drawTitle(ctx, state, w, h) {
-  // Left-to-right scrim so text stays readable over the dawn sky.
-  const grad = ctx.createLinearGradient(0, 0, w * 0.72, 0);
-  grad.addColorStop(0, 'rgba(12,24,34,0.88)');
-  grad.addColorStop(0.75, 'rgba(12,24,34,0.55)');
-  grad.addColorStop(1, 'rgba(12,24,34,0)');
-  ctx.fillStyle = grad;
-  ctx.fillRect(0, 0, w, h);
-
-  ctx.textAlign = 'left';
-  ctx.fillStyle = AMBER;
-  ctx.font = 'bold 17px system-ui, sans-serif';
-  ctx.fillText('✈  THE ARCHIPELAGO COURIER SERVICE', 54, 74);
-  ctx.fillStyle = INK;
-  ctx.font = 'bold 76px Georgia, serif';
-  ctx.fillText('DAWN COURIER', 50, 148);
-  ctx.font = 'italic 23px Georgia, serif';
-  ctx.fillStyle = '#f3d9ae';
-  ctx.fillText('Thread the rings. Drop the crate. Bring her home.', 54, 188);
-  ctx.font = 'bold 16px system-ui, sans-serif';
-  ctx.fillStyle = AMBER;
-  ctx.fillText('9-sortie campaign · storm fronts · refits between landings · 6 feats', 54, 214);
-
-  // The three jobs of every sortie, as numbered cards.
-  MISSIONS.forEach((mission, i) => {
-    const y = 238 + i * 74;
-    rounded(ctx, 54, y, 520, 62, 12);
-    ctx.fillStyle = 'rgba(255,247,221,0.1)';
-    ctx.fill();
-    ctx.strokeStyle = 'rgba(255,209,102,0.45)';
-    ctx.stroke();
-    ctx.beginPath();
-    ctx.arc(88, y + 31, 19, 0, Math.PI * 2);
-    ctx.fillStyle = AMBER;
-    ctx.fill();
-    ctx.fillStyle = '#26313a';
-    ctx.font = 'bold 19px system-ui, sans-serif';
-    ctx.textAlign = 'center';
-    ctx.fillText(String(i + 1), 88, y + 38);
-    ctx.textAlign = 'left';
-    ctx.fillStyle = INK;
-    ctx.font = 'bold 19px system-ui, sans-serif';
-    ctx.fillText(mission.name, 122, y + 27);
-    ctx.font = '15px system-ui, sans-serif';
-    ctx.fillStyle = '#d8e4e8';
-    ctx.fillText(mission.brief, 122, y + 49);
+  activeAlerts.slice(0, 2).forEach((alertCopy, alertSlot) => {
+    // Blink off for part of each cycle so the eye keeps catching it.
+    if (Math.sin(game.time * 7) < -0.25) return;
+    const alertWidth = measureCopy(pen, alertCopy, 'bold 24px system-ui, sans-serif');
+    const alertTop = viewHeight * 0.2 + alertSlot * 46;
+    paintRoundedBox(
+      pen,
+      { left: (viewWidth - alertWidth) / 2 - 18, top: alertTop, width: alertWidth + 36, height: 38, corner: 9 },
+      'rgba(140,35,24,0.88)',
+    );
+    writeLine(pen, alertCopy, viewWidth / 2, alertTop + 27, 'bold 24px system-ui, sans-serif', '#fff', 'center');
   });
 
-  // Two-column key help.
-  ctx.font = '15px system-ui, sans-serif';
-  KEYS_HELP.slice(0, 6).forEach(([key, what], i) => {
-    const x = 54 + (i % 2) * 272;
-    const y = 472 + Math.floor(i / 2) * 30;
-    ctx.fillStyle = AMBER;
-    ctx.font = 'bold 14px ui-monospace, monospace';
-    ctx.fillText(key, x, y);
-    ctx.fillStyle = '#e8eef0';
-    ctx.font = '14px system-ui, sans-serif';
-    ctx.fillText(what, x + 134, y);
-  });
+  if (game.message && game.time < game.messageUntil) {
+    const messageWidth = measureCopy(pen, game.message, 'bold 30px Georgia, serif');
+    paintRoundedBox(
+      pen,
+      { left: (viewWidth - messageWidth) / 2 - 24, top: viewHeight * 0.3, width: messageWidth + 48, height: 52, corner: 12 },
+      'rgba(18,28,36,0.82)', THEME.brass,
+    );
+    writeLine(
+      pen, game.message, viewWidth / 2, viewHeight * 0.3 + 37,
+      'bold 30px Georgia, serif', THEME.brass, 'center',
+    );
+  }
+};
 
-  // Pulsing call to action.
-  const pulse = 0.75 + Math.sin(state.time * 3.2) * 0.25;
-  rounded(ctx, 54, h - 104, 420, 58, 14);
-  ctx.fillStyle = `rgba(228,87,46,${pulse})`;
-  ctx.fill();
-  ctx.fillStyle = '#fff';
-  ctx.font = 'bold 24px system-ui, sans-serif';
-  ctx.textAlign = 'center';
-  ctx.fillText('▶  TAKE OFF — ENTER OR CLICK', 264, h - 67);
-  ctx.textAlign = 'left';
-  if (state.best > 0) {
-    ctx.fillStyle = '#f3d9ae';
-    ctx.font = 'bold 16px system-ui, sans-serif';
-    ctx.fillText(`Best score so far: ${state.best.toLocaleString('en-US')} pts`, 54, h - 122);
+// ---------------------------------------------------------------------
+// Full-screen cards.
+// ---------------------------------------------------------------------
+
+/**
+ * Controls card toggled with H. The world keeps flying behind the
+ * dim — pausing first is the pilot's own decision.
+ */
+export function drawHelp(pen, game, viewWidth, viewHeight) {
+  if (!game.helpOpen) return;
+  pen.save();
+  pen.fillStyle = 'rgba(10,18,26,0.62)';
+  pen.fillRect(0, 0, viewWidth, viewHeight);
+
+  const cardWidth = 460;
+  const cardHeight = 430;
+  const cardLeft = (viewWidth - cardWidth) / 2;
+  const cardTop = (viewHeight - cardHeight) / 2;
+  paintRoundedBox(
+    pen,
+    { left: cardLeft, top: cardTop, width: cardWidth, height: cardHeight, corner: 16 },
+    'rgba(18,28,36,0.96)', THEME.brass, 1.8,
+  );
+  writeLine(
+    pen, 'DAWN COURIER — CONTROLS', viewWidth / 2, cardTop + 44,
+    'bold 26px Georgia, serif', THEME.brass, 'center',
+  );
+  writeLine(
+    pen, 'Thread the rings · drop the crate · bring her home', viewWidth / 2, cardTop + 72,
+    '15px system-ui, sans-serif', 'rgba(255,247,221,0.88)', 'center',
+  );
+
+  let rowBaseline = cardTop + 112;
+  for (const [keyCopy, actionCopy] of KEYS_HELP) {
+    writeLine(pen, keyCopy, viewWidth / 2 - 18, rowBaseline, 'bold 15px system-ui, sans-serif', '#7fd4ff', 'right');
+    writeLine(pen, actionCopy, viewWidth / 2 + 18, rowBaseline, '15px system-ui, sans-serif', '#fff7dd', 'left');
+    rowBaseline += 27;
   }
-  if (state.logbookLine) {
-    ctx.fillStyle = 'rgba(255,247,221,0.85)';
-    ctx.font = 'bold 13px system-ui, sans-serif';
-    ctx.fillText(state.logbookLine, 54, h - 142);
-  }
+
+  writeLine(
+    pen, 'H closes this card · P pauses · M mutes', viewWidth / 2, cardTop + cardHeight - 24,
+    'italic 14px Georgia, serif', 'rgba(255,247,221,0.75)', 'center',
+  );
+  pen.restore();
+}
+
+/** Pause card: dim everything, restate the way back into the air. */
+export function drawPause(pen, viewWidth, viewHeight) {
+  pen.fillStyle = 'rgba(10,18,26,0.5)';
+  pen.fillRect(0, 0, viewWidth, viewHeight);
+  writeLine(pen, 'PAUSED', viewWidth / 2, viewHeight / 2 - 10, 'bold 52px Georgia, serif', THEME.parchment, 'center');
+  writeLine(
+    pen, 'P or ESC to keep flying · C camera · M mute', viewWidth / 2, viewHeight / 2 + 34,
+    '20px system-ui, sans-serif', '#d8e4e8', 'center',
+  );
 }
 
 /**
- * End-of-sortie card: stars and refit choices on a win, the reason and
- * a retry prompt on a loss, sortie stats either way.
+ * Title card over the attract flight: masthead, the three jobs as
+ * numbered rows, key reminders, records, and the pulsing departure
+ * button.
  */
-export function drawDebrief(ctx, state, w, h) {
-  ctx.fillStyle = 'rgba(10,18,26,0.55)';
-  ctx.fillRect(0, 0, w, h);
-  const won = state.mode === 'won';
-  const cardW = 600;
-  const cardH = won ? 566 : 470;
-  const x = (w - cardW) / 2;
-  const y = (h - cardH) / 2;
-  rounded(ctx, x, y, cardW, cardH, 20);
-  ctx.fillStyle = 'rgba(18,28,36,0.95)';
-  ctx.fill();
-  ctx.strokeStyle = AMBER;
-  ctx.lineWidth = 2.5;
-  ctx.stroke();
-  ctx.textAlign = 'center';
-  ctx.fillStyle = won ? AMBER : ALERT;
-  ctx.font = 'bold 44px Georgia, serif';
-  ctx.fillText(won ? 'SORTIE COMPLETE!' : 'DOWN IN THE ARCHIPELAGO', w / 2, y + 66);
-  ctx.font = 'italic 19px Georgia, serif';
-  ctx.fillStyle = '#d8e4e8';
-  ctx.fillText(state.endReason || '', w / 2, y + 98);
+export function drawTitle(pen, game, viewWidth, viewHeight) {
+  // Scrim fading left to right keeps the type legible over the sky.
+  const scrimShade = pen.createLinearGradient(0, 0, viewWidth * 0.72, 0);
+  scrimShade.addColorStop(0, 'rgba(12,24,34,0.88)');
+  scrimShade.addColorStop(0.75, 'rgba(12,24,34,0.55)');
+  scrimShade.addColorStop(1, 'rgba(12,24,34,0)');
+  pen.fillStyle = scrimShade;
+  pen.fillRect(0, 0, viewWidth, viewHeight);
 
-  if (won) {
-    const stars = state.stars;
-    ctx.font = '52px Georgia, serif';
-    for (let i = 0; i < 3; i++) {
-      ctx.fillStyle = i < stars ? AMBER : 'rgba(255,247,221,0.25)';
-      ctx.fillText('★', w / 2 + (i - 1) * 72, y + 162);
-    }
+  writeLine(pen, '✈  THE ARCHIPELAGO COURIER SERVICE', 54, 74, 'bold 17px system-ui, sans-serif', THEME.brass, 'left');
+  writeLine(pen, 'DAWN COURIER', 50, 148, 'bold 76px Georgia, serif', THEME.parchment, 'left');
+  writeLine(
+    pen, 'Thread the rings. Drop the crate. Bring her home.', 54, 188,
+    'italic 23px Georgia, serif', '#f3d9ae', 'left',
+  );
+  writeLine(
+    pen, '9-sortie campaign · storm fronts · refits between landings · 6 feats', 54, 214,
+    'bold 16px system-ui, sans-serif', THEME.brass, 'left',
+  );
+
+  MISSIONS.forEach((jobProfile, jobSlot) => {
+    const rowTop = 238 + jobSlot * 74;
+    paintRoundedBox(
+      pen,
+      { left: 54, top: rowTop, width: 520, height: 62, corner: 12 },
+      'rgba(255,247,221,0.1)', 'rgba(255,209,102,0.45)',
+    );
+    paintDisc(pen, 88, rowTop + 31, 19, THEME.brass);
+    writeLine(pen, String(jobSlot + 1), 88, rowTop + 38, 'bold 19px system-ui, sans-serif', '#26313a', 'center');
+    writeLine(pen, jobProfile.name, 122, rowTop + 27, 'bold 19px system-ui, sans-serif', THEME.parchment, 'left');
+    writeLine(pen, jobProfile.brief, 122, rowTop + 49, '15px system-ui, sans-serif', '#d8e4e8', 'left');
+  });
+
+  // Key reminders in two columns under the job rows.
+  KEYS_HELP.slice(0, 6).forEach(([keyCopy, actionCopy], keySlot) => {
+    const columnLeft = 54 + (keySlot % 2) * 272;
+    const rowBaseline = 472 + Math.floor(keySlot / 2) * 30;
+    writeLine(pen, keyCopy, columnLeft, rowBaseline, 'bold 14px ui-monospace, monospace', THEME.brass, 'left');
+    writeLine(pen, actionCopy, columnLeft + 134, rowBaseline, '14px system-ui, sans-serif', '#e8eef0', 'left');
+  });
+
+  const buttonGlow = 0.75 + Math.sin(game.time * 3.2) * 0.25;
+  paintRoundedBox(
+    pen,
+    { left: 54, top: viewHeight - 104, width: 420, height: 58, corner: 14 },
+    `rgba(228,87,46,${buttonGlow})`,
+  );
+  writeLine(
+    pen, '▶  TAKE OFF — ENTER OR CLICK', 264, viewHeight - 67,
+    'bold 24px system-ui, sans-serif', '#fff', 'center',
+  );
+
+  if (game.best > 0) {
+    writeLine(
+      pen, `Best score so far: ${game.best.toLocaleString('en-US')} pts`, 54, viewHeight - 122,
+      'bold 16px system-ui, sans-serif', '#f3d9ae', 'left',
+    );
   }
+  if (game.logbookLine) {
+    writeLine(
+      pen, game.logbookLine, 54, viewHeight - 142,
+      'bold 13px system-ui, sans-serif', 'rgba(255,247,221,0.85)', 'left',
+    );
+  }
+}
 
-  const stats = state.sortie.stats;
-  const rows = [
-    ['Rings threaded', `${stats.rings} (${stats.centreHits} dead-centre)`],
-    ['Cargo drop', stats.cargoScore ? `${stats.cargoScore} pts` : 'missed'],
-    ['Landing', stats.landingScore ? `${stats.landingScore} pts` : '—'],
-    ['Time aloft', formatTime(state.time)],
-    ['Fuel remaining', `${Math.round(state.plane.fuel)}%`],
-    ['Hull remaining', `${Math.round(state.plane.hull)}%`],
-    ['Weather flown', state.weatherNote || 'calm dawn'],
-    ['Season logbook', state.logbookLine
-      ? state.logbookLine.replace('LOGBOOK: ', '')
+/** Label/value pairs shown on the debrief card, in display order. */
+const debriefRows = (game) => {
+  const sortieTally = game.sortie.stats;
+  return [
+    ['Rings threaded', `${sortieTally.rings} (${sortieTally.centreHits} dead-centre)`],
+    ['Cargo drop', sortieTally.cargoScore ? `${sortieTally.cargoScore} pts` : 'missed'],
+    ['Landing', sortieTally.landingScore ? `${sortieTally.landingScore} pts` : '—'],
+    ['Time aloft', formatTime(game.time)],
+    ['Fuel remaining', `${Math.round(game.plane.fuel)}%`],
+    ['Hull remaining', `${Math.round(game.plane.hull)}%`],
+    ['Weather flown', game.weatherNote || 'calm dawn'],
+    ['Season logbook', game.logbookLine
+      ? game.logbookLine.replace('LOGBOOK: ', '')
       : 'first season'],
   ];
-  ctx.font = '19px system-ui, sans-serif';
-  rows.forEach(([label, value], i) => {
-    const ry = y + 192 + i * 29;
-    ctx.textAlign = 'left';
-    ctx.fillStyle = '#b9cdd4';
-    ctx.fillText(label, x + 70, ry);
-    ctx.textAlign = 'right';
-    ctx.fillStyle = INK;
-    ctx.font = 'bold 19px system-ui, sans-serif';
-    ctx.fillText(value, x + cardW - 70, ry);
-    ctx.font = '19px system-ui, sans-serif';
-  });
+};
 
-  // Feats earned this sortie, plus lifetime progress in the log.
-  if (state.sortieFeats && state.sortieFeats.length) {
-    ctx.textAlign = 'center';
-    ctx.fillStyle = GOOD;
-    ctx.font = 'bold 16px system-ui, sans-serif';
-    const names = state.sortieFeats
-      .map((id) => FEATS.find((f) => f.id === id)?.name || id)
-      .join(' · ');
-    ctx.fillText(`FEATS: ${names}  (${state.feats.length}/${FEATS.length} in the log)`, w / 2, y + 448);
+/**
+ * Debrief card at the end of a sortie. A win earns stars and a choice
+ * of refits for the next flight; a loss states the reason and offers
+ * another attempt. The tally is shown either way.
+ */
+export function drawDebrief(pen, game, viewWidth, viewHeight) {
+  pen.fillStyle = 'rgba(10,18,26,0.55)';
+  pen.fillRect(0, 0, viewWidth, viewHeight);
+
+  const sortieWon = game.mode === 'won';
+  const cardWidth = 600;
+  const cardHeight = sortieWon ? 566 : 470;
+  const cardLeft = (viewWidth - cardWidth) / 2;
+  const cardTop = (viewHeight - cardHeight) / 2;
+  paintRoundedBox(
+    pen,
+    { left: cardLeft, top: cardTop, width: cardWidth, height: cardHeight, corner: 20 },
+    'rgba(18,28,36,0.95)', THEME.brass, 2.5,
+  );
+
+  writeLine(
+    pen, sortieWon ? 'SORTIE COMPLETE!' : 'DOWN IN THE ARCHIPELAGO',
+    viewWidth / 2, cardTop + 66, 'bold 44px Georgia, serif',
+    sortieWon ? THEME.brass : THEME.danger, 'center',
+  );
+  writeLine(
+    pen, game.endReason || '', viewWidth / 2, cardTop + 98,
+    'italic 19px Georgia, serif', '#d8e4e8', 'center',
+  );
+
+  if (sortieWon) {
+    for (let starSlot = 0; starSlot < 3; starSlot++) {
+      writeLine(
+        pen, '★', viewWidth / 2 + (starSlot - 1) * 72, cardTop + 162,
+        '52px Georgia, serif',
+        starSlot < game.stars ? THEME.brass : 'rgba(255,247,221,0.25)', 'center',
+      );
+    }
   }
 
-  ctx.textAlign = 'center';
-  ctx.fillStyle = AMBER;
-  ctx.font = 'bold 34px ui-monospace, monospace';
-  ctx.fillText(`${state.score.toLocaleString('en-US')} PTS`, w / 2, y + cardH - (won ? 118 : 62));
-  if (won && state.refitChoices && state.refitChoices.length) {
-    ctx.font = 'bold 16px system-ui, sans-serif';
-    ctx.fillStyle = INK;
-    ctx.fillText(`Choose a refit for sortie ${state.level + 1}:`, w / 2, y + cardH - 86);
-    ctx.font = '15px system-ui, sans-serif';
-    state.refitChoices.forEach((refit, i) => {
-      ctx.fillStyle = AMBER;
-      ctx.fillText(
-        `${i + 1}  ${refit.name} — ${refit.desc}`,
-        w / 2, y + cardH - 60 + i * 22,
+  debriefRows(game).forEach(([rowCaption, rowValue], rowSlot) => {
+    const rowBaseline = cardTop + 192 + rowSlot * 29;
+    writeLine(pen, rowCaption, cardLeft + 70, rowBaseline, '19px system-ui, sans-serif', '#b9cdd4', 'left');
+    writeLine(pen, rowValue, cardLeft + cardWidth - 70, rowBaseline, 'bold 19px system-ui, sans-serif', THEME.parchment, 'right');
+  });
+  pen.font = '19px system-ui, sans-serif';
+
+  if (game.sortieFeats && game.sortieFeats.length) {
+    const earnedNames = game.sortieFeats
+      .map((featId) => FEATS.find((featProfile) => featProfile.id === featId)?.name || featId)
+      .join(' · ');
+    writeLine(
+      pen,
+      `FEATS: ${earnedNames}  (${game.feats.length}/${FEATS.length} in the log)`,
+      viewWidth / 2, cardTop + 448, 'bold 16px system-ui, sans-serif', THEME.healthy, 'center',
+    );
+  }
+
+  writeLine(
+    pen, `${game.score.toLocaleString('en-US')} PTS`,
+    viewWidth / 2, cardTop + cardHeight - (sortieWon ? 118 : 62),
+    'bold 34px ui-monospace, monospace', THEME.brass, 'center',
+  );
+
+  if (sortieWon && game.refitChoices && game.refitChoices.length) {
+    writeLine(
+      pen, `Choose a refit for sortie ${game.level + 1}:`,
+      viewWidth / 2, cardTop + cardHeight - 86,
+      'bold 16px system-ui, sans-serif', THEME.parchment, 'center',
+    );
+    game.refitChoices.forEach((refitOption, refitSlot) => {
+      writeLine(
+        pen, `${refitSlot + 1}  ${refitOption.name} — ${refitOption.desc}`,
+        viewWidth / 2, cardTop + cardHeight - 60 + refitSlot * 22,
+        '15px system-ui, sans-serif', THEME.brass, 'center',
       );
     });
   } else {
-    ctx.fillStyle = '#fff';
-    ctx.font = 'bold 19px system-ui, sans-serif';
-    ctx.fillText('ENTER — fly again', w / 2, y + cardH - 26);
+    writeLine(
+      pen, 'ENTER — fly again', viewWidth / 2, cardTop + cardHeight - 26,
+      'bold 19px system-ui, sans-serif', '#fff', 'center',
+    );
   }
 }
 
-/** Pause overlay: dim the scene and remind the pilot of the keys. */
-export function drawPause(ctx, w, h) {
-  ctx.fillStyle = 'rgba(10,18,26,0.5)';
-  ctx.fillRect(0, 0, w, h);
-  ctx.textAlign = 'center';
-  ctx.fillStyle = INK;
-  ctx.font = 'bold 52px Georgia, serif';
-  ctx.fillText('PAUSED', w / 2, h / 2 - 10);
-  ctx.font = '20px system-ui, sans-serif';
-  ctx.fillStyle = '#d8e4e8';
-  ctx.fillText('P or ESC to keep flying · C camera · M mute', w / 2, h / 2 + 34);
+// ---------------------------------------------------------------------
+// The assembled in-flight overlay, painted back to front.
+// ---------------------------------------------------------------------
+
+export function drawHud(pen, game, viewWidth, viewHeight) {
+  paintUpperLayer(pen, game, viewWidth);
+  paintInstrumentCluster(pen, game, viewWidth, viewHeight);
+  paintWindRose(pen, game);
+  paintRangeCard(pen, game);
+  paintClimbTape(pen, game, viewWidth, viewHeight);
+  paintSkyAndFuelNotes(pen, game, viewHeight);
+  paintChart(pen, game, viewWidth, viewHeight);
+  paintDispatcherNote(pen, game, viewWidth, viewHeight);
+  paintFeatBanner(pen, game, viewWidth);
+  paintAlertsAndMessage(pen, game, viewWidth, viewHeight);
+  drawHelp(pen, game, viewWidth, viewHeight);
 }
