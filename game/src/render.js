@@ -10,6 +10,7 @@
 import { WORLD, clamp, wrapAngle } from './config.js';
 import { heightAt, terrainColour } from './world.js';
 import { predictDrop } from './missions.js';
+import { drawBirds } from './birds.js';
 import { drawAircraft, drawCockpitFrame } from './aircraft.js';
 import {
   billboard, drawBalloon, drawClouds, drawCrate, drawDrone, drawHouse,
@@ -595,6 +596,7 @@ export function renderScene(ctx, state, w, h) {
   for (const item of items) item.draw();
 
   if (sortie.crate) drawCrate(ctx, cam, sortie.crate);
+  if (state.birds) drawBirds(ctx, cam, state.birds);
   drawClouds(ctx, cam, scatter.clouds, time, plane);
 
   // Rings last among world objects so the course always reads.

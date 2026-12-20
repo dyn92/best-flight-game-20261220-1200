@@ -14,6 +14,7 @@
 
 import { FEATS, KEYS_HELP, MISSIONS, SORTIES, WORLD, clamp, feet, headingDeg, knots, wrapAngle } from './config.js';
 import { currentMission, objective } from './missions.js';
+import { ISLANDS } from './world.js';
 
 // Shared palette: warm instrument ink on dark brass-trimmed panels.
 const INK = '#fff7dd';
@@ -564,6 +565,109 @@ function drawWeatherAndEndurance(ctx, state, w, h) {
   ctx.restore();
 }
 
+/**
+ * Archipelago minimap, bottom-right above the panel: every island as a
+ * soft blob, the cargo village and home strip marked, the ring course
+ * as gold dots, and the courier as a white arrow that turns with her
+ * heading. North is up, always — the compass rose beside it handles the
+ * aircraft-relative reading, this one is for planning the route home.
+ */
+function drawMinimap(ctx, state, w, h) {
+  const size = 148;
+  const x0 = w - size - 16;
+  const y0 = h - size - 178;
+  // World window: the whole course, start lagoon to home island and a
+  // margin of open sea on every side.
+  const world = { minX: -2100, maxX: 2100, minZ: -1100, maxZ: 3600 };
+  const sx = (x) => x0 + ((x - world.minX) / (world.maxX - world.minX)) * size;
+  const sz = (z) => y0 + size - ((z - world.minZ) / (world.maxZ - world.minZ)) * size;
+  ctx.save();
+  rounded(ctx, x0 - 6, y0 - 6, size + 12, size + 12, 12);
+  ctx.fillStyle = 'rgba(14, 52, 74, 0.78)';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(255,209,102,0.45)';
+  ctx.lineWidth = 1.3;
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.rect(x0, y0, size, size);
+  ctx.clip();
+  // Islands: green discs sized by their radius, snow-peaked ones paler.
+  for (const island of ISLANDS) {
+    const r = (island.r / (world.maxX - world.minX)) * size;
+    ctx.fillStyle = island.peak > 240 ? 'rgba(125, 150, 105, 0.95)' : 'rgba(88, 162, 76, 0.95)';
+    ctx.beginPath();
+    ctx.arc(sx(island.x), sz(island.z), r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = 'rgba(232, 207, 154, 0.8)';
+    ctx.beginPath();
+    ctx.arc(sx(island.x), sz(island.z), r * 0.82, 0, Math.PI * 2);
+    ctx.globalAlpha = 0.35;
+    ctx.fill();
+    ctx.globalAlpha = 1;
+  }
+  // Storm cells as grey smudges, so the pilot can route around weather
+  // instead of discovering it with the wing.
+  if (state.weather) {
+    for (const cell of state.weather.cells) {
+      const r = (cell.radius / (world.maxX - world.minX)) * size;
+      const grad = ctx.createRadialGradient(sx(cell.x), sz(cell.z), 0, sx(cell.x), sz(cell.z), r);
+      grad.addColorStop(0, 'rgba(90, 105, 122, 0.75)');
+      grad.addColorStop(1, 'rgba(90, 105, 122, 0)');
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.arc(sx(cell.x), sz(cell.z), r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+  // Ring course: gold dots, threaded ones dimmed, the live one pulsing.
+  state.sortie.rings.forEach((ring, i) => {
+    const live = i === state.sortie.ringIndex && state.sortie.missionIndex === 0;
+    ctx.fillStyle = ring.done ? 'rgba(255,209,102,0.3)' : '#ffd166';
+    ctx.beginPath();
+    ctx.arc(sx(ring.x), sz(ring.z), live ? 4 + Math.sin(state.time * 5) * 1.2 : 3, 0, Math.PI * 2);
+    ctx.fill();
+  });
+  // Cargo village target and home strip.
+  const ct = WORLD.cargoTarget;
+  ctx.strokeStyle = '#ff8a70';
+  ctx.lineWidth = 1.6;
+  ctx.beginPath();
+  ctx.arc(sx(ct.x), sz(ct.z), 6, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.fillStyle = '#ff8a70';
+  ctx.beginPath();
+  ctx.arc(sx(ct.x), sz(ct.z), 2, 0, Math.PI * 2);
+  ctx.fill();
+  const rw = WORLD.runway;
+  ctx.strokeStyle = '#ffffff';
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.moveTo(sx(rw.x), sz(rw.z - rw.length / 2));
+  ctx.lineTo(sx(rw.x), sz(rw.z + rw.length / 2));
+  ctx.stroke();
+  // The courier herself: a white arrow, nose toward her heading.
+  const px = sx(state.plane.x);
+  const py = sz(state.plane.z);
+  const heading = state.plane.heading;
+  ctx.fillStyle = '#ffffff';
+  ctx.strokeStyle = 'rgba(18,28,36,0.8)';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(px + Math.sin(heading) * 8, py - Math.cos(heading) * 8);
+  ctx.lineTo(px + Math.sin(heading + 2.5) * 6, py - Math.cos(heading + 2.5) * 6);
+  ctx.lineTo(px + Math.sin(heading - 2.5) * 6, py - Math.cos(heading - 2.5) * 6);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+  ctx.restore();
+  ctx.save();
+  ctx.fillStyle = 'rgba(255,247,221,0.9)';
+  ctx.font = 'bold 11px system-ui, sans-serif';
+  ctx.textAlign = 'right';
+  ctx.fillText('N ↑', x0 + size, y0 - 12);
+  ctx.restore();
+}
+
 /** Full in-flight HUD: top layer, instrument panel, then warnings. */
 export function drawHud(ctx, state, w, h) {
   drawTopHud(ctx, state, w, h);
@@ -571,6 +675,7 @@ export function drawHud(ctx, state, w, h) {
   drawWindCompass(ctx, state, w, h);
   drawVerticalSpeed(ctx, state, w, h);
   drawWeatherAndEndurance(ctx, state, w, h);
+  drawMinimap(ctx, state, w, h);
   drawWarnings(ctx, state, w, h);
 }
 

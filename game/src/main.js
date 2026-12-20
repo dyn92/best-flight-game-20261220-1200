@@ -24,6 +24,7 @@ import { stageShot } from './shots.js';
 import {
   createWeather, stepWeather, drawRain, drawLightning, weatherReport,
 } from './weather.js';
+import { createBirds, stepBirds } from './birds.js';
 
 const canvas = document.getElementById('game');
 const ctx = canvas.getContext('2d');
@@ -85,6 +86,7 @@ function newState(level, score, refits = {}, feats = []) {
     sortie: buildSortie(level, refits),
     scatter: scatterWorld(level),
     weather: createWeather(level),
+    birds: createBirds(level),
     weatherNote: '',
     thunderTimer: 0,
     camera: 'chase',
@@ -296,6 +298,7 @@ function update(dt) {
   const sortie = state.sortie;
   state.time += dt;
   stepDrones(sortie, state.time);
+  stepBirds(state.birds, plane, dt);
   for (const cloud of state.scatter.clouds) {
     cloud.x += cloud.drift * dt;
     if (cloud.x > 2900) cloud.x = -2900;
