@@ -740,6 +740,58 @@ function drawBriefing(ctx, state, w, h) {
   ctx.restore();
 }
 
+/**
+ * Feat toast: when a feat is earned mid-flight it slides in from the
+ * right edge with its name and points, holds, then slides away. The
+ * centre message stays free for mission calls; feats get their own
+ * corner so a DEAD-EYE never hides a STALL warning.
+ */
+function drawFeatToast(ctx, state, w, h) {
+  const toast = state.featToast;
+  if (!toast) return;
+  const age = state.time - toast.at;
+  if (age < 0 || age > 3.6) return;
+  // Slide in over 0.35 s, hold, slide out over the last 0.5 s.
+  const slide = age < 0.35
+    ? age / 0.35
+    : age > 3.1
+      ? Math.max(0, (3.6 - age) / 0.5)
+      : 1;
+  const ease = 1 - Math.pow(1 - slide, 3);
+  const boxW = 252;
+  const x = w - (boxW + 18) * ease;
+  const y = 118;
+  ctx.save();
+  ctx.globalAlpha = Math.min(1, slide * 1.6);
+  rounded(ctx, x, y, boxW, 58, 11);
+  ctx.fillStyle = 'rgba(24, 38, 30, 0.9)';
+  ctx.fill();
+  ctx.strokeStyle = '#37e08b';
+  ctx.lineWidth = 1.6;
+  ctx.stroke();
+  // Medal disc with a star.
+  ctx.fillStyle = '#ffd166';
+  ctx.beginPath();
+  ctx.arc(x + 32, y + 29, 17, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#8a5a12';
+  ctx.font = 'bold 19px system-ui, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText('★', x + 32, y + 36);
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#37e08b';
+  ctx.font = 'bold 11px system-ui, sans-serif';
+  ctx.fillText('FEAT EARNED', x + 60, y + 22);
+  ctx.fillStyle = '#fff7dd';
+  ctx.font = 'bold 17px Georgia, serif';
+  ctx.fillText(toast.name, x + 60, y + 44);
+  ctx.fillStyle = '#ffd166';
+  ctx.font = 'bold 14px system-ui, sans-serif';
+  ctx.textAlign = 'right';
+  ctx.fillText('+250', x + boxW - 14, y + 36);
+  ctx.restore();
+}
+
 /** Full in-flight HUD: top layer, instrument panel, then warnings. */
 export function drawHud(ctx, state, w, h) {
   drawTopHud(ctx, state, w, h);
@@ -750,6 +802,7 @@ export function drawHud(ctx, state, w, h) {
   drawWeatherAndEndurance(ctx, state, w, h);
   drawMinimap(ctx, state, w, h);
   drawBriefing(ctx, state, w, h);
+  drawFeatToast(ctx, state, w, h);
   drawWarnings(ctx, state, w, h);
 }
 

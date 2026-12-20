@@ -153,7 +153,7 @@ function earnFeat(id) {
   state.sortieFeats.push(id);
   state.score += 250;
   const feat = FEATS.find((f) => f.id === id);
-  say(`FEAT EARNED: ${feat.name} +250`, 3);
+  state.featToast = { name: feat.name, at: state.time };
   audio.pickup();
 }
 
@@ -469,14 +469,34 @@ function update(dt) {
   // Exhaust puffs while the engine works.
   state.exhaustTimer -= dt;
   if (state.exhaustTimer <= 0 && plane.throttle > 0.15 && state.mode !== 'lost') {
-    state.exhaustTimer = 0.07;
+    // Puff rate and size follow the throttle: idle putters, full power
+    // streams. In rain the trail turns to steam-white and hangs longer,
+    // and a hard-working engine at low speed leaves a faint heat shimmer
+    // of darker puffs mixed in.
+    const rain = state.weather ? state.weather.rain : 0;
+    state.exhaustTimer = 0.11 - plane.throttle * 0.055;
+    const back = 9;
+    const jitter = () => (Math.random() - 0.5) * 1.6;
     state.particles.push({
-      x: plane.x - Math.sin(plane.heading) * 9,
-      y: plane.y - 2.5,
-      z: plane.z - Math.cos(plane.heading) * 9,
-      vx: 0, vy: 2, vz: 0,
-      life: 0.8, size: 0.45, colour: '#f3e2cd',
+      x: plane.x - Math.sin(plane.heading) * back + jitter(),
+      y: plane.y - 2.5 + jitter() * 0.5,
+      z: plane.z - Math.cos(plane.heading) * back + jitter(),
+      vx: -Math.sin(plane.heading) * plane.speed * 0.12,
+      vy: 2 + plane.throttle * 2.5,
+      vz: -Math.cos(plane.heading) * plane.speed * 0.12,
+      life: 0.7 + rain * 0.7 + plane.throttle * 0.3,
+      size: 0.4 + plane.throttle * 0.35,
+      colour: rain > 0.35 ? '#eef4f8' : '#f3e2cd',
     });
+    if (plane.throttle > 0.82 && plane.speed < 46 && Math.random() < 0.4) {
+      state.particles.push({
+        x: plane.x - Math.sin(plane.heading) * back,
+        y: plane.y - 3,
+        z: plane.z - Math.cos(plane.heading) * back,
+        vx: 0, vy: 3.2, vz: 0,
+        life: 0.55, size: 0.34, colour: '#8d8578',
+      });
+    }
   }
   for (const particle of state.particles) {
     particle.x += particle.vx * dt;
